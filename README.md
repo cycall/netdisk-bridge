@@ -1,11 +1,15 @@
 # 网盘直下（Netdisk Bridge）
 
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
+
 一个 Chrome MV3 扩展 + Windows 本地加速助手，用来把
 **百度网盘 / 夸克网盘 / 迅雷云盘 / UC 网盘** 的分享文件直接交给
 Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘客户端。
 
-> 分享页一次性授权，一键取直链；百度/夸克/迅雷部分文件会自动临时转存到你的网盘，
-> 取链后默认自动清理。UC 的单张图片支持游客直链下载，其余文件按网盘要求登录。
+> **风险提示**：这是一个非官方工具，调用的是各网盘网页端自己的接口。
+> 接口、签名、UA 校验和风控策略随时可能变化；使用“高速”多线程、修改 UA、
+> 自动临时转存等行为可能触发账号风控。请先阅读下面的「原理」和「风险」，
+> 自行评估账号与合规风险。作者不提供任何担保。
 
 ## 功能
 
@@ -14,9 +18,9 @@ Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘�
   - **浏览器**：`chrome.downloads` 交给 Chrome 官方下载器。
   - **高速**：本机 Node 助手使用多连接 Range 下载，支持断线续传/自动重试。
 - 浏览器下载通过 `declarativeNetRequest` 补上网盘下载要求的 UA / Referer / Cookie。
-- 百度 OAuth 授权页可自动打开、捕获回调里的 access_token；自动点击授权按钮失败时
-  页面会显示提示，手动点一次即可。
-- 自动临时转存和清理（百度 / 夸克 / 迅雷），不把文件经过第三方服务器。
+- 百度 OAuth 授权页可自动打开、捕获回调里的 access_token；自动按钮点击失败时，
+  页面会显示提示，手动点一次「授权/同意」即可。
+- 自动临时转存和清理（百度 / 夸克 / 迅雷），文件不经过自建服务器。
 - 下载失败时会把错误写到本机
   `%LOCALAPPDATA%\NetdiskBridge\diag.log`，方便排查。
 
@@ -25,7 +29,7 @@ Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘�
 1. 打开 [Releases](https://github.com/cycall/netdisk-bridge/releases/latest)，下载
    `NetdiskBridge.zip` 并解压。
 2. 运行解压目录里的 `install.cmd`。
-   安装器会把扩展和本地助手复制到 `%LOCALAPPDATA%\NetdiskBridge`，
+   安装器会把扩展、本地助手和 `LICENSE` 复制到 `%LOCALAPPDATA%\NetdiskBridge`，
    启动助手并设置登录自启，同时在桌面创建「打开 Chrome 扩展页」等快捷方式。
 3. 在 Chrome 打开 `chrome://extensions/`，打开「开发者模式」，
    点「加载已解压的扩展程序」，选择：
@@ -45,6 +49,130 @@ Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘�
   如果提示需要登录，先在当前网页登录再点面板里的刷新。
 - 文件很多时会只列出前面的部分；可以在页面中进入文件夹后用「读取当前页」。
 
+## 原理：它是怎么拿到下载地址的
+
+这些网盘的分享页本身并没有一个对所有文件都开放的“官方直链 API”。
+本工具做的事情，是把**你在浏览器里本来就能点的网页操作**自动化：
+
+1. **利用网页自己的会话**
+   - 扩展的 content script 运行在分享页里，能读到页面已有的分享上下文
+     （百度 `locals`、`jsToken`、`sekey`；迅雷登录后的凭据和设备 ID 等）。
+   - background service worker 通过 `host_permissions` 调用各网盘网页端正在使用的
+     接口，请求时会带上你浏览器里的 Cookie 和必要的 UA / Referer / Origin。
+   - 因为用的是你自己的登录态，所以能看到你本来就能看到的文件。
+
+2. **解析和取直链**
+   - **百度**：校验提取码（`/share/verify`，写入 `BDCLND`），从分享页读取文件列表，
+     用 `/share/tplconfig` 取得 `sign/timestamp`，再调用
+     `/api/sharedownload` 获取临时直链。部分文件需要先通过 OAuth 授权，再利用
+     百度网盘 OpenAPI 把文件临时转存到自己的网盘后取下载地址。
+   - **夸克**：`drive-pc.quark.cn/1/clouddrive` 的 token → detail → download 流程；
+     优先直接取分享文件的下载地址，遇到限制再自动临时转存到自己的网盘，
+     通过 `file/download` 取直链，最后删除临时文件。
+   - **UC**：`pc-api.uc.cn/1/clouddrive` 的 token → detail → file/download；
+     单张图片在游客态也能拿到直链，其他文件按服务端要求登录。
+   - **迅雷**：`api-pan.xunlei.com/drive/v1`。先申请 captcha_token，
+     读取分享目录和 `/share/file_info`；普通文件没有游客直链时，
+     调用 `/share/restore` 临时恢复到自己的网盘，轮询 `/tasks/{id}`，
+     再用 `/files/{id}` 取下载地址并清理。
+   - 迅雷的请求需要复刻网页端的客户端版本、设备 ID 和 MD5 签名；
+     百度下载接口要求 `bdstoken`、`sekey`、`sign`、`timestamp`、`logid` 等参数。
+     这些参数都是网页端在页面加载时自己生成的。
+
+3. **下载**
+   - **浏览器模式**：把临时直链交给 `chrome.downloads.download`。
+     扩展用 `declarativeNetRequest` 临时加上 UA/Referer（以及夸克/UC 需要的 Cookie），
+     因为网盘 CDN 会检查这些请求头。
+   - **高速模式**：直链和请求头交给本机 Node 助手。助手先发 `Range: bytes=0-0`
+     探测服务器是否支持分片，然后按 `connections`（默认 32）并发下载多个 Range 分片，
+     写入预分配文件，分片失败会自动从当前进度重试；连续失败会退回单连接；
+     全部完成后再重命名为最终文件。
+   - **Cookie 捕获**：夸克直链需要 `__pugs` 这类由接口响应 `Set-Cookie` 下发的 Cookie。
+     扩展用 `webRequest` 观察响应头并合并到下载请求的 Cookie 中；这个 Cookie 只存在内存里。
+
+4. **授权**
+   - 百度采用 OAuth 隐式授权：扩展打开 `openapi.baidu.com` 授权页，
+     在回调 `login_success#access_token=...` 里读取 token，保存到
+     `chrome.storage.local`，之后用于百度网盘 OpenAPI。
+   - 令牌只保存在本机浏览器存储中，不上传到任何自建服务器。
+
+5. **自动转存和清理**
+   - 需要转存的平台，会把你选中的文件（或文件夹里的条目）临时保存到你自己的网盘，
+     取到下载地址后调用删除接口清理；设置里可以关闭“自动清理”。
+   - 如果清理失败，文件会留在你的网盘里，面板会给出提示，需要你手动删除。
+
+## 怎么做的（实现结构）
+
+```
+分享页
+  ├─ content/panel.js          # Shadow DOM 面板：文件列表、按钮、进度、设置
+  ├─ content/page-bridge.js    # MAIN world：读取页面 locals/JS 变量/迅雷登录态
+  └─ content/oauth-auto.js     # openapi.baidu.com 授权页自动点击/提示
+          │ chrome.runtime.sendMessage
+          ▼
+background.js（MV3 Service Worker）
+  ├─ lib/sites/{baidu,quark,uc,xunlei}.js  # 每个网盘的分享解析/取链/转存/清理
+  ├─ lib/dnr.js                # 临时改写请求头；浏览器下载规则
+  ├─ lib/cookies.js / cookie-capture.js    # Cookie 合并、Set-Cookie 捕获
+  ├─ lib/baidu-auth.js         # OAuth 标签页、token 捕获与缓存
+  └─ chrome.downloads / chrome.webRequest / chrome.storage
+          │ HTTP（仅 127.0.0.1）
+          ▼
+helper/helper.mjs（Node.js）
+  ├─ /download  多线程 Range、断线重试、失败回退单连接
+  ├─ /status    进度
+  ├─ /reveal、/open-downloads、/open-helper-folder
+  └─ /diag     把扩展错误写到本地诊断日志
+```
+
+- 扩展用 MV3 Service Worker，无远程代码；所有业务逻辑都在本仓库里。
+- **浏览器模式不依赖本地助手**；本地助手只是可选的提速/续传组件。
+- 安装器 `installer/install.ps1` 负责复制扩展、`node.exe`、助手、脚本、许可证和
+  自启 VBS，并创建桌面快捷方式。
+- `scripts/build.ps1`：在源码仓库里组装 `dist/NetdiskBridge` 和
+  `dist/NetdiskBridge.zip`。
+
+## 风险与注意事项
+
+1. **接口不是官方的，随时可能失效**
+   本工具依赖各网盘网页端接口、签名算法和客户端常量。网盘更新后，
+   可能出现取链失败、验证码、要求升级客户端或直接拒绝请求；届时需要改代码。
+2. **账号风控风险**
+   多连接下载、改写 UA/Referer、自动转存、频繁请求都可能被服务端识别为异常行为，
+   可能导致限速、临时限制或更严重的账号处理。作者无法预测各平台策略；
+   如果担心账号安全，请降低连接数（设置里可调），或只用浏览器单线程模式。
+3. **第三方 OAuth 客户端**
+   百度授权使用的是公开开源项目中常用的客户端 ID，授权页显示的应用名称
+   可能不是“网盘直下”。授权令牌只保存在本机浏览器存储中，用于调用百度 API；
+   如果你介意，可以自己在百度开放平台申请应用并替换
+   `extension/lib/baidu-auth.js` 里的客户端 ID。
+4. **自动转存会临时占用你的网盘**
+   百度/夸克/迅雷的部分文件会被自动保存到你的网盘再取直链，取链后尝试自动删除。
+   删除失败时文件会留下；设置里关闭“自动清理”也会留下。请自行检查网盘空间和文件。
+5. **本地助手的安全边界**
+   助手只监听 `127.0.0.1:17568`，通过一个共享 token 校验请求。这个 token 是仓库里的
+   本地共享值（不是 GitHub/云服务密钥），任何拿到它的人理论上都可以访问本机助手；
+   浏览器对 localhost 的访问也受跨域/私有网络策略限制，但不要把该端口暴露到公网。
+   条件允许时请在构建前同时替换 `extension/config.js` 和 `helper/helper.mjs` 里的 token。
+   发布包里的 `node.exe` 来自 Node.js 官方 Windows 构建，安装器不签任何二进制；
+   请自行审查源码后再运行。
+6. **扩展权限较大**
+   为了调用网盘接口和改写下载请求头，扩展申请了多个网盘域名和 `cookies` /
+   `webRequest` / `declarativeNetRequest` / `downloads` 权限。这是功能所需，
+   但也意味着它能看到这些域名下的 Cookie。不要安装来路不明的二次修改版。
+7. **速度不保证**
+   默认 32 连接可能受服务器限速、分片拒绝、网络质量影响；不保证会员级速度，
+   也不保证每次都能断点续传。浏览器模式的速度还受 CDN 对单连接的限制。
+8. **合规与版权**
+   请只下载你有权访问、复制和使用的文件，遵守各网盘服务条款和当地法律。
+   本工具不提供任何网盘内容；分享链接和文件都在第三方平台。
+9. **尚未在真实账号上完整回归的功能**
+   迅雷登录后的临时转存/清理、UC 非图片的登录下载尚未做完整真实账号回归；
+   百度浏览器下载、夸克公开分享、UC 公开图片等已经实测。请用在重要下载前先小文件试。
+10. **不在 Chrome 应用商店**
+   扩展以“已解压”方式加载，需要开发者模式；不会自动更新。更新后需在
+   `chrome://extensions` 重新加载并刷新分享页。
+
 ## 从源码构建
 
 需要 Node.js 24.x 和 Windows PowerShell。
@@ -56,7 +184,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -NodeExe "C:\Progra
 
 脚本会生成：
 
-- `dist\NetdiskBridge\`：可直接运行的安装目录
+- `dist\NetdiskBridge\`：可直接运行的安装目录（含 `LICENSE`、`README.md`）
 - `dist\NetdiskBridge.zip`：与 Release 附件对应的安装包
 
 开发调试时也可以：
@@ -96,14 +224,13 @@ node helper\helper.mjs
 
 ## 已知限制
 
-- 迅雷登录后的临时转存/清理、UC 非图片的登录下载还没有在真实账号上做完整回归；
+- 迅雷登录后的临时转存/清理、UC 非图片的登录下载尚未在真实账号上做完整回归；
   代码路径和未登录提示已验证。不同账号、地区或网盘策略可能返回不同结果。
 - 百度 OAuth 使用公开项目里的客户端 ID；长期使用建议换成自己在百度开放平台申请的应用。
 - 迅雷客户端版本、签名算法和部分接口随时可能变化，失效时需要更新 `extension/lib/sites/xunlei.js`。
 - 浏览器下载和高速下载是独立入口；高速下载的文件不会出现在 Chrome 下载记录里。
 - 修改 UA/Referer、绕过网盘客户端属于非官方做法，可能触发风控或接口失效；
   不承诺会员速度，请自行评估账号风险并遵守各网盘的服务条款。
-- 项目没有附带开源许可证；如果要公开给别人复用，建议先补充 LICENSE。
 
 ## 测试
 
@@ -117,3 +244,14 @@ node helper\helper.mjs
 - 本地助手只监听 `127.0.0.1:17568`。
 - 百度 OAuth 令牌保存在浏览器本地的 `chrome.storage.local`。
 - 请勿把 `extension-key.pem`、浏览器配置、cookies、各类 token 提交到仓库。
+
+## 许可证
+
+本项目采用 **GNU Affero General Public License v3.0（AGPL-3.0-only）**。
+完整条款见 [LICENSE](LICENSE)。
+
+- 你可以使用、修改和分发本软件，但分发修改版或通过网络向他人提供修改版功能时，
+  需要遵守 AGPL 的源代码公开要求。
+- 本软件按“现状”提供，不附带任何明示或默示担保；使用造成的账号、数据或法律风险
+  由使用者自行承担。
+- 许可证只覆盖本仓库内的代码和文档；各网盘服务、商标和第三方接口仍归其各自权利人所有。

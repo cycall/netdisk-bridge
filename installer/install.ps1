@@ -35,8 +35,11 @@ Copy-Item -Path (Join-Path $extSrc '*') -Destination $extDest -Recurse -Force
 Write-Host '安装加速助手...'
 Copy-Item -Path $helperSrc -Destination (Join-Path $appDir 'helper.mjs') -Force
 Copy-Item -Path $nodeSrc -Destination (Join-Path $appDir 'node.exe') -Force
-if (Test-Path (Join-Path $SourceRoot 'README.txt')) {
-  Copy-Item -Path (Join-Path $SourceRoot 'README.txt') -Destination (Join-Path $appDir 'README.txt') -Force
+foreach ($doc in 'README.txt', 'README.md', 'LICENSE') {
+  $docPath = Join-Path $SourceRoot $doc
+  if (Test-Path $docPath) {
+    Copy-Item -Path $docPath -Destination (Join-Path $appDir $doc) -Force
+  }
 }
 
 $nodePath = Join-Path $appDir 'node.exe'
