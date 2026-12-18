@@ -1,0 +1,81 @@
+{
+  "manifest_version": 3,
+  "name": "网盘直下",
+  "version": "0.1.1",
+  "description": "把百度、夸克、迅雷、UC 网盘分享文件直接交给浏览器或本地加速助手下载。",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5VzhOVZfquUW0xPhxJbWyXeuQZGmZJKbhxCisQhx0CDKM9DSYzLznZ0FH0ljqoOrSc1nHYRSrwZMA/s8xRt1CVHG4iXtYGYU8n8NxWbHGbADKICx/ubcWn1zHCA5rBfKvyHe09QYQudDG3FBE31X/Cyf6ucAteKQBII08QEdXylYTYm9n7OAg2sGj6SjxLJ5hERcNDsOAnihnxLQKY7E4BQUMia3hyxjWOiJrP4cdrRhDCmYOiv31x63c9G4rwQ18h9fLBUeq4zYhFRyr4Td/Vguxz5V2g0wvnWL+gv0G2iCpsB3JQ/Mcb5pFsV4VPWYhDCuIZLXtThW11DXrHiBgQIDAQAB",
+  "permissions": [
+    "storage",
+    "downloads",
+    "cookies",
+    "declarativeNetRequest",
+    "webRequest",
+    "alarms",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.baidu.com/*",
+    "https://*.baidupcs.com/*",
+    "https://*.quark.cn/*",
+    "https://*.uc.cn/*",
+    "https://*.xunlei.com/*",
+    "https://*.aliyuncs.com/*",
+    "https://*.88cdn.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "网盘直下",
+    "default_popup": "popup.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pan.baidu.com/s/*",
+        "https://pan.baidu.com/share/*",
+        "https://yun.baidu.com/s/*",
+        "https://yun.baidu.com/share/*",
+        "https://pan.quark.cn/s/*",
+        "https://drive.quark.cn/s/*",
+        "https://drive.uc.cn/s/*",
+        "https://drive.uc.cn/share/*",
+        "https://fast.uc.cn/s/*",
+        "https://pan.xunlei.com/s/*"
+      ],
+      "js": ["content/panel.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://pan.baidu.com/s/*",
+        "https://pan.baidu.com/share/*",
+        "https://yun.baidu.com/s/*",
+        "https://yun.baidu.com/share/*",
+        "https://pan.quark.cn/s/*",
+        "https://drive.quark.cn/s/*",
+        "https://drive.uc.cn/s/*",
+        "https://drive.uc.cn/share/*",
+        "https://fast.uc.cn/s/*",
+        "https://pan.xunlei.com/s/*"
+      ],
+      "js": ["content/page-bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://openapi.baidu.com/oauth/*"],
+      "js": ["content/oauth-auto.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

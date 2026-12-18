@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网盘直下</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <img src="icons/icon48.png" alt="" class="logo">
+    <div>
+      <div class="name">网盘直下</div>
+      <div class="tagline">百度 / 夸克 / 迅雷 / UC · 免装客户端</div>
+    </div>
+  </header>
+
+  <section class="card">
+    <div class="row">
+      <span id="helper-dot" class="dot"></span>
+      <div class="grow">
+        <div id="helper-title" class="strong">正在检测加速助手…</div>
+        <div id="helper-detail" class="muted">本地多线程下载组件</div>
+      </div>
+      <button id="recheck" class="btn small">重新检测</button>
+    </div>
+    <div id="helper-help" class="help" hidden>
+      助手未运行。请运行安装目录里的 <code>start-helper.vbs</code>，或重新执行安装脚本。
+      安装器会设置登录自启；之后打开 Chrome 即可使用多线程提速。
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">怎么用</div>
+    <ol class="steps">
+      <li>打开百度 / 夸克 / 迅雷 / UC 的分享页面。</li>
+      <li>点右下角「网盘直下」，选择文件。</li>
+      <li>「高速」用本地助手多线程下载；「浏览器」交给 Chrome 原生下载。</li>
+      <li>百度首次下载需在弹出的授权页点一次同意。</li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <div class="card-title">设置</div>
+    <label class="field">
+      <span>加速连接数</span>
+      <input id="connections" type="number" min="1" max="128" step="1">
+    </label>
+    <label class="check"><input id="autocleanup" type="checkbox"><span>自动清理临时转存</span></label>
+    <label class="check"><input id="baidufast" type="checkbox"><span>百度尝试高速 UA（可能失败）</span></label>
+    <div class="row end">
+      <span id="saved" class="muted"></span>
+      <button id="save" class="btn primary">保存设置</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <button id="open-downloads" class="btn">打开下载文件夹</button>
+      <span class="muted small">Chrome 下载窗口：Ctrl+J</span>
+    </div>
+  </section>
+
+  <div class="foot">本地下载 · 不经过任何中转服务器</div>
+  <script src="popup.js"></script>
+</body>
+</html>

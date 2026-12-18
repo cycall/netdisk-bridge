@@ -1,0 +1,34 @@
+# Build output / release asset
+dist/
+*.zip
+
+# Local secrets and machine-specific data
+*.pem
+extension-key.pem
+helper/token.txt
+helper/node.exe
+helper/NetdiskBridgeHelper.exe
+helper/Program.cs
+github-pat.txt
+.env
+*crash*.dmp
+
+# Third-party research snapshots (not part of this repo)
+research/
+tools/
+node_modules/
+
+# Test/running artifacts
+*.log
+tests/downloads/
+tests/chrome-profile-dnr/
+tests/profile-*/
+tests/**/downloads*/
+tests/**/profile-*/
+*.crdownload
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
