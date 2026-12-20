@@ -48,6 +48,19 @@
     .ndb-hint strong { color: #475569; }
     .ndb-section-title { color: #64748b; font-size: 11.5px; margin: 12px 0 6px; display: flex; align-items: center; gap: 8px; }
     .ndb-section-title::after { content: ""; flex: 1; height: 1px; background: #eef2f7; }
+    .ndb-search-wrap { position: sticky; top: 0; z-index: 10; background: #fff; padding: 4px 0 8px; border-bottom: 1px solid #eef2f7; }
+    .ndb-search { display: flex; align-items: center; gap: 6px; }
+    .ndb-search-icon { color: #64748b; font-size: 12px; flex: none; }
+    .ndb-search input {
+      flex: 1; min-width: 0; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px;
+      font: 13px/1.3 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; color: #0f172a; outline: none; background: #fff;
+    }
+    .ndb-search input:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+    .ndb-search-clear {
+      flex: none; width: 30px; height: 30px; border: 0; border-radius: 8px; background: #f1f5f9;
+      color: #64748b; font-size: 16px; line-height: 1; cursor: pointer;
+    }
+    .ndb-search-clear:hover { background: #e2e8f0; color: #0f172a; }
     .ndb-file { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid #f1f5f9; }
     .ndb-file:last-child { border-bottom: 0; }
     .ndb-file-main { flex: 1; min-width: 0; }
@@ -145,6 +158,7 @@
     title: '',
     share: null,
     files: [],
+    search: '',
     warnings: [],
     hasFolders: false,
     passcode: '',
@@ -312,6 +326,7 @@
     state.title = '';
     state.share = null;
     state.files = [];
+    state.search = '';
     state.warnings = [];
     state.hasFolders = false;
     state.loading = false;
@@ -444,6 +459,7 @@
       state.needLogin = false;
       state.loadUrl = location.href;
       state.busyFile = null;
+      state.search = '';
       renderAll();
     } else {
       state.share = null;
@@ -553,6 +569,52 @@
     return renderShare();
   }
 
+  function fileSearchText(file) {
+    return [file.name, file.folder, file.path, file.meta?.pathFromRoot]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+  }
+
+  function renderFilesSection() {
+    const query = String(state.search || '').trim();
+    const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = [];
+    for (let i = 0; i < state.files.length; i++) {
+      const hay = fileSearchText(state.files[i]);
+      if (!terms.length || terms.every((term) => hay.includes(term))) {
+        matches.push({ index: i, file: state.files[i] });
+      }
+    }
+    if (!matches.length) {
+      return `<div class="ndb-section-title">没有找到匹配的文件（0 / ${state.files.length}）</div>
+        <div class="ndb-empty">换个关键词试试，或点搜索框右边的 × 清空。</div>`;
+    }
+    const title = terms.length
+      ? `找到 ${matches.length} / ${state.files.length} 个文件`
+      : `共 ${state.files.length} 个文件`;
+    let html = `<div class="ndb-section-title">${title}</div>`;
+    for (const { index, file } of matches) {
+      const folder = file.folder ? `${file.folder} / ` : '';
+      html += `<div class="ndb-file">
+        <div class="ndb-file-main">
+          <div class="ndb-file-name">${esc(file.name)}</div>
+          <div class="ndb-file-meta">${formatBytes(file.size)}${folder ? ' · ' + esc(folder) : ''}</div>
+        </div>
+        <div class="ndb-file-actions">
+          <button class="ndb-btn ndb-btn-primary" data-action="dl-helper" data-index="${index}" ${state.helper.online ? '' : 'disabled'} title="${state.helper.online ? '用本地加速助手多线程下载' : '加速助手未连接'}">高速</button>
+          <button class="ndb-btn" data-action="dl-browser" data-index="${index}" title="交给 Chrome 下载">浏览器</button>
+        </div>
+      </div>`;
+    }
+    return html;
+  }
+
+  function renderFileList() {
+    const el = panel.querySelector('#ndb-file-list');
+    if (el) el.innerHTML = renderFilesSection();
+  }
+
   function renderShare() {
     let html = '';
     if (state.warnings.length) {
@@ -573,21 +635,14 @@
     if (!state.files.length) {
       html += `<div class="ndb-empty">${state.hasFolders ? '这个分享的根目录里只有文件夹。请先在页面中打开文件夹，再点下面的「读取当前页」。' : '这个分享里没有可直接下载的文件。'}</div>`;
     } else {
-      html += `<div class="ndb-section-title">共 ${state.files.length} 个文件</div>`;
-      for (let i = 0; i < state.files.length; i++) {
-        const file = state.files[i];
-        const folder = file.folder ? `${file.folder} / ` : '';
-        html += `<div class="ndb-file">
-          <div class="ndb-file-main">
-            <div class="ndb-file-name">${esc(file.name)}</div>
-            <div class="ndb-file-meta">${formatBytes(file.size)}${folder ? ' · ' + esc(folder) : ''}</div>
-          </div>
-          <div class="ndb-file-actions">
-            <button class="ndb-btn ndb-btn-primary" data-action="dl-helper" data-index="${i}" ${state.helper.online ? '' : 'disabled'} title="${state.helper.online ? '用本地加速助手多线程下载' : '加速助手未连接'}">高速</button>
-            <button class="ndb-btn" data-action="dl-browser" data-index="${i}" title="交给 Chrome 下载">浏览器</button>
-          </div>
-        </div>`;
-      }
+      html += `<div class="ndb-search-wrap">
+        <div class="ndb-search">
+          <span class="ndb-search-icon" aria-hidden="true">🔍</span>
+          <input id="ndb-search-input" type="text" inputmode="search" autocomplete="off" spellcheck="false" aria-label="搜索文件名或文件夹" placeholder="搜索文件名或文件夹…（空格分隔多个关键词）" value="${esc(state.search || '')}">
+          <button type="button" class="ndb-search-clear" data-action="clear-search" title="清空搜索" aria-label="清空搜索">×</button>
+        </div>
+      </div>
+      <div id="ndb-file-list">${renderFilesSection()}</div>`;
     }
     if (state.platform === 'baidu') {
       html += `<div class="ndb-row-actions">
@@ -827,11 +882,25 @@
 
   shadow.addEventListener('change', (event) => { handleChange(event).catch(() => {}); });
 
+  shadow.addEventListener('input', (event) => {
+    const target = event.target;
+    if (!target || target.id !== 'ndb-search-input') return;
+    state.search = target.value;
+    renderFileList();
+  });
+
   shadow.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && event.target && event.target.id === 'ndb-passcode-input') {
       event.preventDefault();
       const action = panel.querySelector('[data-action="passcode-submit"]');
       if (action) action.click();
+    }
+    if (event.key === 'Escape' && event.target && event.target.id === 'ndb-search-input') {
+      event.preventDefault();
+      state.search = '';
+      event.target.value = '';
+      renderFileList();
+      event.target.focus();
     }
   });
 
@@ -840,6 +909,16 @@
     if (!target) return;
     const action = target.getAttribute('data-action');
     if (action === 'close') return closePanel();
+    if (action === 'clear-search') {
+      state.search = '';
+      const input = panel.querySelector('#ndb-search-input');
+      if (input) {
+        input.value = '';
+        input.focus();
+      }
+      renderFileList();
+      return;
+    }
     if (action === 'refresh') {
       if (state.loading) return;
       refreshMeta({ render: false }).then(() => loadShare(false)).catch(() => {});

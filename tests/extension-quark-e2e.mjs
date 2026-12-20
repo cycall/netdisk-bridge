@@ -258,6 +258,44 @@ try {
   // Helper download.
   const beforeTasks = new Set((await helperStatus()).map((t) => t.id));
   const target = images[0];
+  const searchName = JSON.stringify(target.name);
+  const searchResult = JSON.parse(await evalPage(`(() => {
+    const sr = document.getElementById('netdisk-bridge-root').shadowRoot;
+    const input = sr.querySelector('#ndb-search-input');
+    if (!input) return JSON.stringify({ ok: false, reason: 'no search input' });
+    input.value = ${searchName};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const rows = [...sr.querySelectorAll('.ndb-file')];
+    const expected = String(${target.i});
+    const targetRow = rows.find((row) => row.querySelector('[data-action="dl-helper"]')?.getAttribute('data-index') === expected);
+    return JSON.stringify({
+      ok: true,
+      total: rows.length,
+      targetIndex: targetRow?.querySelector('[data-action="dl-helper"]')?.getAttribute('data-index') || null,
+      firstIndex: rows[0]?.querySelector('[data-action="dl-helper"]')?.getAttribute('data-index') || null,
+      names: rows.slice(0, 3).map((row) => row.querySelector('.ndb-file-name')?.innerText?.trim() || ''),
+    });
+  })()`));
+  log('search result', searchResult);
+  if (!searchResult.ok || searchResult.targetIndex !== String(target.i)) {
+    throw new Error('search filter did not preserve the original file index');
+  }
+  const clearedResult = JSON.parse(await evalPage(`(() => {
+    const sr = document.getElementById('netdisk-bridge-root').shadowRoot;
+    const clear = sr.querySelector('[data-action="clear-search"]');
+    if (!clear) return JSON.stringify({ ok: false, reason: 'no clear button' });
+    clear.click();
+    const rows = [...sr.querySelectorAll('.ndb-file')];
+    return JSON.stringify({
+      ok: true,
+      total: rows.length,
+      inputValue: sr.querySelector('#ndb-search-input')?.value || '',
+    });
+  })()`));
+  log('search cleared', clearedResult);
+  if (!clearedResult.ok || clearedResult.total !== lastState.files || clearedResult.inputValue !== '') {
+    throw new Error('clearing the search did not restore the full file list');
+  }
   const clickHelper = await evalPage(`(() => {
     const sr = document.getElementById('netdisk-bridge-root').shadowRoot;
     const rows = [...sr.querySelectorAll('.ndb-file')];

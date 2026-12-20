@@ -29,6 +29,7 @@ foreach ($name in 'install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd'
   Copy-Item -Path (Join-Path $root ("installer\" + $name)) -Destination (Join-Path $dist $name) -Force
 }
 Copy-Item -Path (Join-Path $root 'README.md') -Destination (Join-Path $dist 'README.md') -Force
+Copy-Item -Path (Join-Path $root 'CHANGELOG.md') -Destination (Join-Path $dist 'CHANGELOG.md') -Force
 Copy-Item -Path (Join-Path $root 'LICENSE') -Destination (Join-Path $dist 'LICENSE') -Force
 
 $zip = Join-Path $root 'dist\NetdiskBridge.zip'

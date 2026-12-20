@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "网盘直下",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "把百度、夸克、迅雷、UC 网盘分享文件直接交给浏览器或本地加速助手下载。",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5VzhOVZfquUW0xPhxJbWyXeuQZGmZJKbhxCisQhx0CDKM9DSYzLznZ0FH0ljqoOrSc1nHYRSrwZMA/s8xRt1CVHG4iXtYGYU8n8NxWbHGbADKICx/ubcWn1zHCA5rBfKvyHe09QYQudDG3FBE31X/Cyf6ucAteKQBII08QEdXylYTYm9n7OAg2sGj6SjxLJ5hERcNDsOAnihnxLQKY7E4BQUMia3hyxjWOiJrP4cdrRhDCmYOiv31x63c9G4rwQ18h9fLBUeq4zYhFRyr4Td/Vguxz5V2g0wvnWL+gv0G2iCpsB3JQ/Mcb5pFsV4VPWYhDCuIZLXtThW11DXrHiBgQIDAQAB",
