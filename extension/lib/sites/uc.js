@@ -6,7 +6,7 @@ const BASE_PARAMS = { pr: 'UCBrowser', fr: 'pc' };
 
 export function parseShareUrl(url) {
   const u = new URL(url);
-  const match = /^\/s\/([0-9A-Za-z]+)/.exec(u.pathname);
+  const match = /^\/(?:s|share)\/([0-9A-Za-z]+)/.exec(u.pathname);
   if (!match) throw new BridgeError('当前页面不是 UC 网盘分享链接');
   return {
     pwdId: match[1],

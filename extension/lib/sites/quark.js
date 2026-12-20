@@ -7,7 +7,7 @@ const BASE = { pr: 'ucpro', fr: 'pc', uc_param_str: '' };
 
 export function parseShareUrl(url) {
   const u = new URL(url);
-  const match = /^\/s\/([0-9A-Za-z]+)/.exec(u.pathname);
+  const match = /^\/(?:s|share)\/([0-9A-Za-z]+)/.exec(u.pathname);
   if (!match) throw new BridgeError('当前页面不是夸克网盘分享链接');
   return {
     pwdId: match[1],
@@ -155,15 +155,6 @@ async function getSocialToken() {
   try {
     const now = Date.now();
     const sec = Math.floor(now / 1000);
-    const q = new URLSearchParams({
-      pr: 'ucpro',
-      fr: 'pc',
-      sys: 'win32',
-      ve: '6.9.7.761',
-      fr2: '',
-      la: 'zh-CN',
-      ch: 'pckk@product_guanwan',
-    });
     // The API expects two fr parameters; construct manually.
     const url = `${SOCIAL}?pr=ucpro&fr=pc&sys=win32&ve=6.9.7.761&fr=win&la=zh-CN&ch=pckk%40product_guanwan`;
     const res = await requestJson(url, {
@@ -231,6 +222,7 @@ async function saveAndGetUrl(share, file, settings) {
   if (!savedFids.length) throw new BridgeError('夸克转存超时或没有返回新文件');
   const savedFid = savedFids[0];
 
+  try {
   let ownRes = await api('/file/download', {
     method: 'POST',
     params: { sys: 'win32', ve: '6.9.7.761' },
@@ -249,23 +241,37 @@ async function saveAndGetUrl(share, file, settings) {
   const entry = Array.isArray(ownRes.data.data) ? ownRes.data.data[0] : ownRes.data.data;
   if (!entry?.download_url) throw new BridgeError('夸克没有返回已转存文件的下载地址');
 
-  let cleanupOk = false;
-  if (settings?.autoCleanup !== false) {
-    for (const path of ['/file/delete', '/delete']) {
-      try {
-        const delRes = await api(path, { method: 'POST', body: { fid_list: [savedFid] } });
-        if (delRes.data?.code === 0) { cleanupOk = true; break; }
-      } catch {
-        // Try the next delete endpoint.
-      }
-    }
-  }
+  const autoCleanup = settings?.autoCleanup !== false;
   return {
     url: entry.download_url,
     filename: entry.file_name || file.name,
     size: Number(entry.size || file.size || 0),
-    note: cleanupOk ? '已临时转存到夸克并自动清理' : (settings?.autoCleanup === false ? '文件已临时转存到夸克（自动清理已关闭）' : '文件已临时转存到夸克；自动清理未成功，请手动删除'),
+    note: autoCleanup ? '已临时转存到夸克，下载完成后自动清理' : '文件已临时转存到夸克（自动清理已关闭）',
+    cleanup: autoCleanup ? { fid: savedFid } : null,
   };
+  } catch (err) {
+    await deleteSavedFid(savedFid);
+    throw err;
+  }
+}
+
+async function deleteSavedFid(fid) {
+  if (!fid) return false;
+  for (const path of ['/file/delete', '/delete']) {
+    try {
+      const delRes = await api(path, { method: 'POST', body: { fid_list: [fid] } });
+      if (delRes.data?.code === 0) return true;
+    } catch {
+      // Try the next delete endpoint.
+    }
+  }
+  return false;
+}
+
+export async function cleanupDownload({ cleanup }) {
+  const fid = cleanup?.fid;
+  if (!fid) return;
+  if (!await deleteSavedFid(fid)) throw new BridgeError('自动清理夸克临时转存文件失败');
 }
 
 export async function prepareDownload({ share, file, settings }) {

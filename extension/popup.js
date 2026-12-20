@@ -61,6 +61,15 @@
     }
   });
 
+  $('open-extensions').addEventListener('click', async () => {
+    try {
+      await chrome.tabs.create({ url: 'chrome://extensions/' });
+      window.close();
+    } catch (err) {
+      $('saved').textContent = err?.message || '打开失败';
+    }
+  });
+
   refreshHelper().catch(() => {});
   loadSettings().catch(() => {});
 })();

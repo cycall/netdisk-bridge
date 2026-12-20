@@ -2,16 +2,17 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const helperScript = path.join(here, '..', 'helper', 'helper.mjs');
-const saveDir = path.join(here, 'downloads-helper');
+const saveDir = path.join(os.tmpdir(), `ndb-helper-test-${Date.now()}`);
 fs.rmSync(saveDir, { recursive: true, force: true });
 fs.mkdirSync(saveDir, { recursive: true });
-const TOKEN = '86ecec953da146989d2b4403c909d0f6';
+const TOKEN = process.env.NDB_HELPER_TOKEN || fs.readFileSync(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'NetdiskBridge', 'token.txt'), 'utf8').trim();
 const BASE = 'http://127.0.0.1:17568';
 const PORT = 18081;
 const SIZE = 20 * 1024 * 1024;
@@ -101,6 +102,7 @@ console.log('range requests', requests.filter(r => r.url.startsWith('/range.bin'
 console.log('headers seen', requests.slice(0, 3).map(r => ({ ua: r.ua, referer: r.referer, cookie: r.cookie })));
 console.log('multi hash', multi?.state, single?.state);
 server.close();
+fs.rmSync(saveDir, { recursive: true, force: true });
 if (helper) {
   spawnSync('taskkill', ['/PID', String(helper.pid), '/T', '/F'], { stdio: 'ignore' });
   console.log('helper killed');

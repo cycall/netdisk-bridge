@@ -1,6 +1,8 @@
 import { sleep } from './util.js';
 
-const DOWNLOAD_RULE_IDS = {
+// Legacy per-platform rule IDs from before per-download rules. They are removed
+// on install/startup so old headers cannot compete with the current rule.
+const LEGACY_DOWNLOAD_RULE_IDS = {
   baidu: 1101,
   quark: 1102,
   uc: 1103,
@@ -9,6 +11,15 @@ const DOWNLOAD_RULE_IDS = {
 
 const API_RULE_BASE = 8000;
 let apiRuleCounter = 0;
+
+async function allocateDownloadRuleId() {
+  const used = new Set((await chrome.declarativeNetRequest.getSessionRules()).map((rule) => rule.id));
+  for (let i = 0; i < 50; i++) {
+    const id = 100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000000);
+    if (!used.has(id)) return id;
+  }
+  throw new Error('无法分配浏览器下载规则 ID');
+}
 
 function headerRule(id, domains, headers, resourceTypes) {
   return {
@@ -52,8 +63,7 @@ export async function withTempApiHeaders({ domains, ua, secChUa, origin, referer
 }
 
 export async function ensureDownloadRule(platform, url, headers) {
-  const id = DOWNLOAD_RULE_IDS[platform];
-  if (!id) return;
+  const id = await allocateDownloadRuleId();
   const host = new URL(url).hostname;
   const domains = [host];
   if (platform === 'baidu') domains.push('baidu.com', 'baidupcs.com');
@@ -69,10 +79,10 @@ export async function ensureDownloadRule(platform, url, headers) {
     addRules: [headerRule(id, domains, selected, ['other'])],
   });
   await sleep(40);
+  return id;
 }
 
-export async function removeDownloadRule(platform) {
-  const id = DOWNLOAD_RULE_IDS[platform];
+export async function removeDownloadRuleById(id) {
   if (!id) return;
   try {
     await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id] });
@@ -81,10 +91,10 @@ export async function removeDownloadRule(platform) {
   }
 }
 
-export async function removeAllDownloadRules() {
+export async function removeLegacyDownloadRules() {
   try {
     await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: Object.values(DOWNLOAD_RULE_IDS),
+      removeRuleIds: Object.values(LEGACY_DOWNLOAD_RULE_IDS),
     });
   } catch {
     // Ignore.

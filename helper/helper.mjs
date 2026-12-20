@@ -12,19 +12,36 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const PORT = 17568;
-const TOKEN = '86ecec953da146989d2b4403c909d0f6';
-const VERSION = '0.1.2';
+const VERSION = '0.1.3';
 const MIN_CHUNK = 1024 * 1024;
+const EXTENSION_ID = 'ddiblhielombcgiddopobkbhnepnekmj';
+const EXTENSION_ORIGIN = `chrome-extension://${EXTENSION_ID}`;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'NetdiskBridge');
 const LOG_FILE = path.join(APP_DIR, 'helper.log');
 const DIAG_FILE = path.join(APP_DIR, 'diag.log');
+const TOKEN_FILE = path.join(APP_DIR, 'token.txt');
 
+fs.mkdirSync(APP_DIR, { recursive: true });
+
+function loadHelperToken() {
+  const fromEnv = String(process.env.NDB_HELPER_TOKEN || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const current = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    if (current) return current;
+  } catch {
+    // Generate one below.
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try { fs.writeFileSync(TOKEN_FILE, generated, { mode: 0o600 }); } catch { /* ignore */ }
+  return generated;
+}
+
+const TOKEN = loadHelperToken();
 const tasks = new Map();
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 256, maxFreeSockets: 64 });
 const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 256, maxFreeSockets: 64 });
-
-fs.mkdirSync(APP_DIR, { recursive: true });
 
 function log(message) {
   try {
@@ -36,16 +53,27 @@ function log(message) {
 
 function sendJson(res, status, payload) {
   const body = Buffer.from(JSON.stringify(payload));
-  res.writeHead(status, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.length,
     'Connection': 'close',
-    'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'Content-Type, X-Bridge-Token',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Cache-Control': 'no-store',
-  });
+  };
+  if (res.ndbCorsOrigin) {
+    headers['Access-Control-Allow-Origin'] = res.ndbCorsOrigin;
+    headers['Vary'] = 'Origin';
+  }
+  if (res.ndbAllowPrivateNetwork) headers['Access-Control-Allow-Private-Network'] = 'true';
+  res.writeHead(status, headers);
   res.end(body);
+}
+
+function tokenMatches(supplied) {
+  const left = Buffer.from(String(supplied || ''), 'utf8');
+  const right = Buffer.from(TOKEN, 'utf8');
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
 
 function readBody(req, limit = 1024 * 1024) {
@@ -79,15 +107,62 @@ function sanitizeFilename(name) {
   return out;
 }
 
-function chooseUniquePath(dir, name) {
-  let candidate = path.join(dir, name);
-  if (!fs.existsSync(candidate)) return candidate;
+function reserveTaskPaths(dir, name) {
   const parsed = path.parse(name);
-  for (let i = 1; i < 10000; i++) {
-    candidate = path.join(dir, `${parsed.name} (${i})${parsed.ext}`);
-    if (!fs.existsSync(candidate)) return candidate;
+  for (let i = 0; i < 10000; i++) {
+    const candidateName = i === 0 ? name : `${parsed.name} (${i})${parsed.ext}`;
+    const candidate = path.join(dir, candidateName);
+    const partPath = candidate + '.ndb.part';
+    if (fs.existsSync(candidate) || fs.existsSync(partPath)) continue;
+    let fd;
+    try {
+      fd = fs.openSync(partPath, 'wx');
+    } catch (err) {
+      if (err?.code === 'EEXIST') continue;
+      throw err;
+    }
+    fs.closeSync(fd);
+    return { finalPath: candidate, partPath, filename: candidateName };
   }
-  return path.join(dir, `${crypto.randomUUID()}${parsed.ext}`);
+  const finalPath = path.join(dir, `${crypto.randomUUID()}${parsed.ext}`);
+  const partPath = finalPath + '.ndb.part';
+  const fd = fs.openSync(partPath, 'wx');
+  fs.closeSync(fd);
+  return { finalPath, partPath, filename: path.basename(finalPath) };
+}
+
+function finalizeTaskFile(task) {
+  const parsed = path.parse(task.path);
+  let target = task.path;
+  for (let i = 0; i < 1000; i++) {
+    try {
+      // A hard link fails atomically with EEXIST instead of overwriting another file.
+      fs.linkSync(task.partPath, target);
+      fs.unlinkSync(task.partPath);
+      return target;
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        target = path.join(path.dirname(task.path), `${parsed.name} (${i + 1})${parsed.ext}`);
+        continue;
+      }
+      // Hard links are unavailable on some filesystems (FAT, some network shares).
+      if (fs.existsSync(target)) {
+        target = path.join(path.dirname(task.path), `${parsed.name} (${i + 1})${parsed.ext}`);
+        continue;
+      }
+      try {
+        fs.renameSync(task.partPath, target);
+        return target;
+      } catch (renameErr) {
+        if (renameErr?.code === 'EEXIST') {
+          target = path.join(path.dirname(task.path), `${parsed.name} (${i + 1})${parsed.ext}`);
+          continue;
+        }
+        throw renameErr;
+      }
+    }
+  }
+  throw new Error('无法为下载文件找到可用文件名');
 }
 
 function getChromeDownloadDir() {
@@ -124,9 +199,9 @@ function loggableUrl(url) {
 }
 
 function snapshot(task) {
+  // Deliberately omit task.url: signed CDN URLs should not be exposed to the UI.
   return {
     id: task.id,
-    url: task.url,
     filename: task.filename,
     state: task.state,
     downloaded: task.downloaded,
@@ -139,6 +214,26 @@ function snapshot(task) {
     completedAt: task.completedAt,
   };
 }
+
+const MAX_FINISHED_TASKS = 50;
+const TASK_TTL_MS = 60 * 60 * 1000;
+
+function pruneTasks() {
+  const now = Date.now();
+  for (const [id, task] of tasks) {
+    if (task.state === 'queued' || task.state === 'downloading') continue;
+    if (!task.completedAt || now - task.completedAt > TASK_TTL_MS) tasks.delete(id);
+  }
+  const finished = [...tasks.entries()]
+    .filter(([, task]) => task.state !== 'queued' && task.state !== 'downloading')
+    .sort((a, b) => (a[1].completedAt || 0) - (b[1].completedAt || 0));
+  while (finished.length > MAX_FINISHED_TASKS) {
+    const entry = finished.shift();
+    if (entry) tasks.delete(entry[0]);
+  }
+}
+
+setInterval(pruneTasks, 10 * 60 * 1000).unref?.();
 
 function requestHeaders(task, extra = {}) {
   const headers = {
@@ -266,11 +361,19 @@ async function probe(task) {
   }
 }
 
-function writeAt(fd, buffer, position) {
-  let offset = 0;
-  while (offset < buffer.length) {
-    offset += fs.writeSync(fd, buffer, offset, buffer.length - offset, position + offset);
-  }
+function writeAtAsync(fd, buffer, position) {
+  return new Promise((resolve, reject) => {
+    let offset = 0;
+    const next = () => {
+      fs.write(fd, buffer, offset, buffer.length - offset, position + offset, (err, written) => {
+        if (err) return reject(err);
+        offset += written;
+        if (offset < buffer.length) return next();
+        resolve();
+      });
+    };
+    next();
+  });
 }
 
 async function downloadMulti(task, finalUrl, total, connections) {
@@ -291,7 +394,7 @@ async function downloadMulti(task, finalUrl, total, connections) {
         let attempts = 0;
         while (pos <= end) {
           if (task.canceled) throw new Error('已取消');
-          if (task.fallback) return;
+          if (task.fallback || task.abortAll) return;
           try {
             const { res } = await follow(finalUrl, requestHeaders(task, { Range: `bytes=${pos}-${end}` }), task);
             if (res.statusCode === 200) {
@@ -309,10 +412,10 @@ async function downloadMulti(task, finalUrl, total, connections) {
             try {
               for await (const chunk of res) {
                 if (task.canceled) throw new Error('已取消');
-                if (task.fallback) break;
+                if (task.fallback || task.abortAll) break;
                 const remaining = end - pos + 1;
                 const buffer = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
-                writeAt(fd, buffer, pos);
+                await writeAtAsync(fd, buffer, pos);
                 pos += buffer.length;
                 task.downloaded += buffer.length;
                 if (pos > end) break;
@@ -323,7 +426,7 @@ async function downloadMulti(task, finalUrl, total, connections) {
               res.destroy();
             }
             if (task.canceled) throw new Error('已取消');
-            if (task.fallback) return;
+            if (task.fallback || task.abortAll) return;
             if (streamError) throw streamError;
             if (pos > end) {
               attempts = 0;
@@ -335,9 +438,15 @@ async function downloadMulti(task, finalUrl, total, connections) {
             await new Promise((r) => setTimeout(r, Math.min(4000, 400 * attempts)));
           } catch (err) {
             if (task.canceled) throw new Error('已取消');
-            if (task.fallback) return;
+            if (task.fallback || task.abortAll) return;
             const retryable = !err?.statusCode || err.statusCode >= 500 || err.statusCode === 408 || err.statusCode === 429;
-            if (!retryable) throw err;
+            if (!retryable) {
+              task.abortAll = true;
+              for (const active of task.activeRequests) {
+                try { active.destroy(new Error('分片请求失败，已停止其他分片')); } catch { /* ignore */ }
+              }
+              throw err;
+            }
             attempts++;
             if (attempts > 8) {
               // If one parallel connection cannot recover, restart with a single connection.
@@ -353,6 +462,7 @@ async function downloadMulti(task, finalUrl, total, connections) {
     }
     await Promise.all(workers);
     if (task.canceled) throw new Error('已取消');
+    if (task.abortAll) throw firstError || new Error('分片请求失败');
     if (task.fallback) {
       fallback = true;
     } else {
@@ -397,7 +507,7 @@ async function downloadSingle(task, finalUrl, total, restarted = false) {
         try {
           for await (const chunk of res) {
             if (task.canceled) throw new Error('已取消');
-            fs.writeSync(fd, chunk);
+            await writeAtAsync(fd, chunk, pos);
             pos += chunk.length;
             task.downloaded = pos;
           }
@@ -433,7 +543,6 @@ async function downloadSingle(task, finalUrl, total, restarted = false) {
 }
 
 async function runTask(task) {
-  let timer = null;
   let lastBytes = 0;
   let lastTime = Date.now();
   const monitor = setInterval(() => {
@@ -463,8 +572,9 @@ async function runTask(task) {
     }
     if (task.canceled) throw new Error('已取消');
     if (task.total > 0 && task.downloaded !== task.total) throw new Error('文件大小校验失败');
-    if (fs.existsSync(task.path)) fs.unlinkSync(task.path);
-    fs.renameSync(task.partPath, task.path);
+    const finalPath = finalizeTaskFile(task);
+    task.path = finalPath;
+    task.filename = path.basename(finalPath);
     task.state = 'done';
     task.completedAt = Date.now();
     task.speedBps = 0;
@@ -499,9 +609,8 @@ function startTask(payload) {
   if (!saveDir || !fs.existsSync(saveDir)) saveDir = getChromeDownloadDir() || getDownloadsFolder();
   fs.mkdirSync(saveDir, { recursive: true });
   const filename = sanitizeFilename(payload.filename);
-  const finalPath = chooseUniquePath(saveDir, filename);
-  const partPath = finalPath + '.ndb.part';
-  try { fs.unlinkSync(partPath); } catch { /* ignore */ }
+  const { finalPath, partPath } = reserveTaskPaths(saveDir, filename);
+  pruneTasks();
   let connections = Number(payload.connections) || 16;
   connections = Math.max(1, Math.min(128, Math.round(connections)));
   const task = {
@@ -521,6 +630,7 @@ function startTask(payload) {
     completedAt: 0,
     canceled: false,
     fallback: false,
+    abortAll: false,
     rangeSupported: false,
     activeRequests: new Set(),
   };
@@ -531,13 +641,24 @@ function startTask(payload) {
 }
 
 async function handle(req, res) {
+  const requestOrigin = String(req.headers.origin || '');
+  const originAllowed = !requestOrigin || requestOrigin === EXTENSION_ORIGIN;
+  res.ndbCorsOrigin = originAllowed && requestOrigin ? requestOrigin : '';
+  res.ndbAllowPrivateNetwork = Boolean(originAllowed && requestOrigin === EXTENSION_ORIGIN && req.headers['access-control-request-private-network'] === 'true');
+  if (!originAllowed) {
+    sendJson(res, 403, { ok: false, error: 'forbidden origin' });
+    return;
+  }
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
+    const headers = {
       'Access-Control-Allow-Headers': 'Content-Type, X-Bridge-Token',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Content-Length': '0',
-    });
+      'Vary': 'Origin',
+    };
+    if (res.ndbCorsOrigin) headers['Access-Control-Allow-Origin'] = res.ndbCorsOrigin;
+    if (res.ndbAllowPrivateNetwork) headers['Access-Control-Allow-Private-Network'] = 'true';
+    res.writeHead(204, headers);
     res.end();
     return;
   }
@@ -547,7 +668,7 @@ async function handle(req, res) {
     return;
   }
   const token = req.headers['x-bridge-token'];
-  if (token !== TOKEN) {
+  if (!tokenMatches(token)) {
     sendJson(res, 403, { ok: false, error: 'unauthorized' });
     return;
   }

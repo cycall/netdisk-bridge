@@ -2,6 +2,7 @@
 // an extension page sends startDownload directly to the background.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,14 @@ const progressFile = path.join(here, 'uc-guest-progress.log');
 const CHROME = process.env.BROWSER_EXE || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const CDP_PORT = 9348;
 const HELPER_URL = 'http://127.0.0.1:17568';
-const TOKEN = '86ecec953da146989d2b4403c909d0f6';
+function helperToken() {
+  if (process.env.NDB_HELPER_TOKEN) return process.env.NDB_HELPER_TOKEN.trim();
+  try {
+    return fs.readFileSync(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'NetdiskBridge', 'token.txt'), 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
 const EXT_ID = fs.readFileSync(path.join(here, '..', 'extension-id.txt'), 'utf8').trim();
 
 fs.writeFileSync(progressFile, '');
@@ -27,7 +35,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function helperPing() { try { const r = await fetch(`${HELPER_URL}/ping`, { signal: AbortSignal.timeout(1000) }); return r.ok; } catch { return false; } }
 async function helperStatus() {
-  const r = await fetch(`${HELPER_URL}/status`, { headers: { 'X-Bridge-Token': TOKEN } });
+  const r = await fetch(`${HELPER_URL}/status`, { headers: { 'X-Bridge-Token': helperToken() } });
   return (await r.json()).tasks || [];
 }
 

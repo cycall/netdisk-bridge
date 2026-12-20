@@ -1,8 +1,8 @@
 import { UA } from '../../config.js';
-import { BridgeError, b64, getErrorText, qs, requestJson, sleep, textFromPageHtml } from '../util.js';
+import { BridgeError, b64, getErrorText, qs, randomHex, requestJson, sleep, textFromPageHtml } from '../util.js';
 import { getCookieValue } from '../cookies.js';
 import { withTempApiHeaders } from '../dnr.js';
-import { clearBaiduToken, ensureBaiduToken } from '../baidu-auth.js';
+import { clearBaiduToken, ensureBaiduToken, getCachedBaiduToken } from '../baidu-auth.js';
 
 const SHARE_HOST = 'https://pan.baidu.com';
 const DOWNLOAD_HEADERS = {
@@ -465,13 +465,13 @@ async function directShareLink(share, file, token, logid, sign) {
   return { data };
 }
 
-async function findSavedFile(file, token) {
+async function findSavedFileInFolder(file, token, dir) {
   const stem = file.name.replace(/\.[^.]+$/, '');
   for (let attempt = 0; attempt < 20; attempt++) {
     const url = `${SHARE_HOST}/rest/2.0/xpan/file?${qs({
       method: 'list',
       access_token: token,
-      dir: '/',
+      dir,
       order: 'time',
       desc: '1',
       start: '0',
@@ -506,86 +506,135 @@ async function findSavedFile(file, token) {
     if (match) return match;
     await sleep(1000);
   }
-  throw new BridgeError('百度文件转存成功，但没有在网盘根目录找到它；可能是网盘文件较多，请重试');
+  throw new BridgeError('百度文件转存成功，但没有在临时目录中找到它，请重试');
 }
 
-async function saveAndDownload(share, file, token, settings, logid) {
-  if (!token) throw new BridgeError('下载这个百度文件需要先完成一次百度授权（用于获取你自己网盘中的下载地址）。请重试并同意授权', { needOAuth: true });
-  const transferUrl = `${SHARE_HOST}/share/transfer?${qs({
-    shareid: share.shareid,
-    from: share.share_uk,
-    bdstoken: share.bdstoken || '',
-    channel: 'chunlei',
-    web: '1',
-    clienttype: '0',
-    ondup: 'newcopy',
-    async: '1',
-    app_id: '250528',
-    logid,
+async function createTempFolder(token) {
+  const folderPath = `/NetdiskBridge_${Date.now()}_${randomHex(6)}`;
+  const url = `${SHARE_HOST}/rest/2.0/xpan/file?${qs({
+    method: 'create',
+    access_token: token,
   })}`;
   const body = new URLSearchParams({
-    fsidlist: `[${file.meta?.fs_id || file.id}]`,
-    path: '/',
+    path: folderPath,
+    isdir: '1',
+    rtype: '0',
+    size: '0',
+    block_list: '[""]',
+    uploadid: '',
   }).toString();
-  const tRes = await requestJson(transferUrl, {
+  const res = await withTempApiHeaders({ domains: ['pan.baidu.com'], ua: UA.baiduDownload }, () => requestJson(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json, text/plain, */*' },
     body,
     timeout: 30000,
-  });
-  const tData = tRes.data;
-  if (!tData || Number(tData.errno) !== 0) {
-    if (tData) mapBaiduError(tData, '百度转存失败', token);
-    throw new BridgeError('百度转存失败');
+  }));
+  const data = res.data;
+  if (!data || Number(data.errno) !== 0) {
+    if (data) mapBaiduError(data, '创建百度临时目录失败', token);
+    throw new BridgeError('创建百度临时目录失败');
   }
+  return data.path || folderPath;
+}
 
-  const saved = await findSavedFile(file, token);
-  const savedFsid = String(saved.fs_id);
-  const metaUrl = `${SHARE_HOST}/rest/2.0/xpan/multimedia?${qs({
-    method: 'filemetas',
-    dlink: '1',
-    fsids: JSON.stringify([savedFsid]),
+async function deleteSavedPaths(token, paths) {
+  const clean = (paths || []).filter(Boolean);
+  if (!token || !clean.length) return true;
+  const url = `${SHARE_HOST}/rest/2.0/xpan/file?${qs({
+    method: 'delete',
     access_token: token,
+    async: '0',
   })}`;
-  const metaRes = await withTempApiHeaders({ domains: ['pan.baidu.com'], ua: UA.baiduDownload }, () => requestJson(metaUrl, { headers: { Accept: 'application/json, text/plain, */*' } }));
-  const mData = metaRes.data;
-  if (!mData || Number(mData.errno) !== 0) {
-    if (mData) mapBaiduError(mData, '读取百度文件下载地址失败', token);
-    throw new BridgeError('读取百度文件下载地址失败');
+  try {
+    const res = await withTempApiHeaders({ domains: ['pan.baidu.com'], ua: UA.baiduDownload }, () => requestJson(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json, text/plain, */*' },
+      body: new URLSearchParams({ path: JSON.stringify(clean) }).toString(),
+      timeout: 30000,
+    }));
+    return Number(res.data?.errno) === 0;
+  } catch {
+    return false;
   }
-  const dlink = mData.list?.[0]?.dlink;
-  if (!dlink) throw new BridgeError('百度没有返回转存文件的下载地址');
+}
 
-  let cleanupNote = '';
-  if (settings?.autoCleanup !== false) {
-    const savedPath = saved.path || `/${saved.server_filename}`;
-    const delUrl = `${SHARE_HOST}/rest/2.0/xpan/file?${qs({
-      method: 'delete',
-      access_token: token,
-      async: '0',
+export async function cleanupDownload({ cleanup }) {
+  const token = await getCachedBaiduToken();
+  if (!token) throw new BridgeError('百度授权已失效，无法自动清理临时转存文件');
+  const folderPath = cleanup?.folderPath;
+  const filePath = cleanup?.filePath;
+  // Trying the folder first also covers a recursive delete of its single file.
+  if (folderPath && await deleteSavedPaths(token, [folderPath])) return;
+  if (filePath) await deleteSavedPaths(token, [filePath]);
+  if (folderPath && await deleteSavedPaths(token, [folderPath])) return;
+  throw new BridgeError('自动清理百度临时转存文件失败');
+}
+
+async function saveAndDownload(share, file, token, settings, logid) {
+  if (!token) throw new BridgeError('下载这个百度文件需要先完成一次百度授权（用于获取你自己网盘中的下载地址）。请重试并同意授权', { needOAuth: true });
+  const tempFolder = await createTempFolder(token);
+  try {
+    const transferUrl = `${SHARE_HOST}/share/transfer?${qs({
+      shareid: share.shareid,
+      from: share.share_uk,
+      bdstoken: share.bdstoken || '',
+      channel: 'chunlei',
+      web: '1',
+      clienttype: '0',
+      ondup: 'newcopy',
+      async: '1',
+      app_id: '250528',
+      logid,
     })}`;
-    let ok = false;
-    try {
-      const delRes = await withTempApiHeaders({ domains: ['pan.baidu.com'], ua: UA.baiduDownload }, () => requestJson(delUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json, text/plain, */*' },
-        body: new URLSearchParams({ path: JSON.stringify([savedPath]) }).toString(),
-      }));
-      ok = Number(delRes.data?.errno) === 0;
-    } catch {
-      ok = false;
+    const body = new URLSearchParams({
+      fsidlist: `[${file.meta?.fs_id || file.id}]`,
+      path: tempFolder,
+    }).toString();
+    const tRes = await requestJson(transferUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json, text/plain, */*' },
+      body,
+      timeout: 30000,
+    });
+    const tData = tRes.data;
+    if (!tData || Number(tData.errno) !== 0) {
+      if (tData) mapBaiduError(tData, '百度转存失败', token);
+      throw new BridgeError('百度转存失败');
     }
-    cleanupNote = ok ? '已临时转存到百度网盘并自动清理' : '已临时转存到百度网盘；自动清理未成功，请手动删除';
-  } else {
-    cleanupNote = '文件已临时转存到百度网盘（自动清理已关闭）';
+
+    const saved = await findSavedFileInFolder(file, token, tempFolder);
+    const savedFsid = String(saved.fs_id);
+    const metaUrl = `${SHARE_HOST}/rest/2.0/xpan/multimedia?${qs({
+      method: 'filemetas',
+      dlink: '1',
+      fsids: JSON.stringify([savedFsid]),
+      access_token: token,
+    })}`;
+    const metaRes = await withTempApiHeaders({ domains: ['pan.baidu.com'], ua: UA.baiduDownload }, () => requestJson(metaUrl, { headers: { Accept: 'application/json, text/plain, */*' } }));
+    const mData = metaRes.data;
+    if (!mData || Number(mData.errno) !== 0) {
+      if (mData) mapBaiduError(mData, '读取百度文件下载地址失败', token);
+      throw new BridgeError('读取百度文件下载地址失败');
+    }
+    const dlink = mData.list?.[0]?.dlink;
+    if (!dlink) throw new BridgeError('百度没有返回转存文件的下载地址');
+
+    const autoCleanup = settings?.autoCleanup !== false;
+    return {
+      url: appendToken(dlink, token),
+      filename: saved.server_filename || file.name,
+      size: Number(saved.size || file.size || 0),
+      headers: downloadHeaders(settings),
+      note: autoCleanup ? '已临时转存到百度网盘，下载完成后自动清理' : '文件已临时转存到百度网盘（自动清理已关闭）',
+      cleanup: autoCleanup ? {
+        folderPath: tempFolder,
+        filePath: saved.path || `${tempFolder}/${saved.server_filename}`,
+      } : null,
+    };
+  } catch (err) {
+    await deleteSavedPaths(token, [tempFolder]);
+    throw err;
   }
-  return {
-    url: appendToken(dlink, token),
-    filename: saved.server_filename || file.name,
-    size: Number(saved.size || file.size || 0),
-    headers: downloadHeaders(settings),
-    note: cleanupNote,
-  };
 }
 
 export async function prepareDownload({ share, file, context, settings }) {

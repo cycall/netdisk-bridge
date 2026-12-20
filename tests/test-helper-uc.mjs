@@ -1,6 +1,7 @@
 // End-to-end: resolve a public UC share (guest), get a direct URL, download with the local helper.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +10,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const helperExe = path.join(here, '..', 'helper', 'NetdiskBridgeHelper.exe');
 const saveDir = path.join(here, 'downloads');
 fs.mkdirSync(saveDir, { recursive: true });
-const TOKEN = '86ecec953da146989d2b4403c909d0f6';
+const TOKEN = process.env.NDB_HELPER_TOKEN || fs.readFileSync(path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'NetdiskBridge', 'token.txt'), 'utf8').trim();
 const BASE = 'http://127.0.0.1:17568';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';

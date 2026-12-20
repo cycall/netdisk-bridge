@@ -564,34 +564,50 @@ async function prepareWithSession(session, share, file, settings) {
   const map = await restoreRoots(session, share, rootIds);
   const restoredRootId = map[rootIds[0]];
   if (!restoredRootId) throw new BridgeError('迅雷转存完成但没有返回文件映射');
-  let restoredFileId = restoredRootId;
-  if (file.meta?.rootIsFolder) {
-    const records = [];
-    await collectRestoredFolder(session, restoredRootId, `${file.meta.rootName || ''}/`, records);
-    const found = records.find((record) => `${record.path}${getItemName(record.item)}` === file.meta.pathFromRoot);
-    if (!found) throw new BridgeError('转存后的文件与分享内容不一致，已停止下载');
-    restoredFileId = getItemId(found.item);
-  }
-  const url = await getUserFileUrl(session, restoredFileId);
-
-  let cleanupNote = '';
-  if (settings?.autoCleanup !== false) {
+  try {
+    let restoredFileId = restoredRootId;
+    if (file.meta?.rootIsFolder) {
+      const records = [];
+      await collectRestoredFolder(session, restoredRootId, `${file.meta.rootName || ''}/`, records);
+      const found = records.find((record) => `${record.path}${getItemName(record.item)}` === file.meta.pathFromRoot);
+      if (!found) throw new BridgeError('转存后的文件与分享内容不一致，已停止下载');
+      restoredFileId = getItemId(found.item);
+    }
+    const url = await getUserFileUrl(session, restoredFileId);
+    const autoCleanup = settings?.autoCleanup !== false;
+    return {
+      url,
+      filename: file.name,
+      size: file.size,
+      headers: { Referer: 'https://pan.xunlei.com/' },
+      note: autoCleanup ? '已临时转存到迅雷，下载完成后自动清理' : '文件已临时转存到迅雷（自动清理已关闭）',
+      cleanup: autoCleanup ? { rootId: restoredRootId } : null,
+    };
+  } catch (err) {
     try {
       await xRequest(session, 'POST', '/files:batchDelete', { body: { ids: [restoredRootId], space: '' } });
-      cleanupNote = '已临时转存到迅雷并自动清理';
     } catch {
-      cleanupNote = '已临时转存到迅雷；自动清理未成功，请手动删除';
+      // Best-effort cleanup of a failed preparation.
     }
-  } else {
-    cleanupNote = '文件已临时转存到迅雷（自动清理已关闭）';
+    throw err;
   }
-  return {
-    url,
-    filename: file.name,
-    size: file.size,
-    headers: { Referer: 'https://pan.xunlei.com/' },
-    note: cleanupNote,
-  };
+}
+
+export async function cleanupDownload({ cleanup, context }) {
+  const rootId = cleanup?.rootId;
+  if (!rootId) return;
+  const xunlei = context?.xunlei;
+  if (!xunlei?.credentials?.accessToken) {
+    throw new BridgeError('迅雷登录状态已失效，无法自动清理临时转存文件');
+  }
+  try {
+    await withSessionRetry({ xunlei }, async (session) => {
+      await xRequest(session, 'POST', '/files:batchDelete', { body: { ids: [rootId], space: '' } });
+    });
+  } catch (err) {
+    if (err instanceof BridgeError) throw err;
+    throw new BridgeError(`自动清理迅雷临时转存文件失败：${err?.message || err}`);
+  }
 }
 
 export async function prepareDownload({ share, file, context, settings }) {

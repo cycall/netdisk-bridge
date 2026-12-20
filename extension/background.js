@@ -1,7 +1,7 @@
 import { DEFAULT_SETTINGS, HELPER_TOKEN, HELPER_URL, MAX_CONNECTIONS } from './config.js';
 import { BridgeError, sanitizeFilename, sleep } from './lib/util.js';
 import { siteModules } from './lib/sites/index.js';
-import { ensureDownloadRule, removeDownloadRule, withTempApiHeaders } from './lib/dnr.js';
+import { ensureDownloadRule, removeDownloadRuleById, removeLegacyDownloadRules, withTempApiHeaders } from './lib/dnr.js';
 import { cookieHeaderForDomain, cookieHeaderForUrl } from './lib/cookies.js';
 import { capturedCookieHeader, capturedCookieNames, installCookieCapture } from './lib/cookie-capture.js';
 
@@ -9,6 +9,17 @@ installCookieCapture();
 
 const ACTIVE_KEY = 'activeBrowserDownloads';
 const CLEANUP_ALARM = 'ndb-download-cleanup';
+const PENDING_CLEANUP_KEY = 'pendingCleanups';
+const PENDING_CLEANUP_ALARM = 'ndb-pending-cleanup';
+const CLEANUP_FAILURE_GRACE_MS = 30 * 60 * 1000;
+const CLEANUP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const CLEANUP_MAX_ATTEMPTS = 10;
+const SITE_HOME = {
+  baidu: 'https://pan.baidu.com/',
+  quark: 'https://pan.quark.cn/',
+  uc: 'https://drive.uc.cn/',
+  xunlei: 'https://pan.xunlei.com/',
+};
 
 async function getSettings() {
   const stored = await chrome.storage.local.get(DEFAULT_SETTINGS);
@@ -94,35 +105,187 @@ async function scheduleCleanupAlarm() {
   }
 }
 
-async function trackBrowserDownload(downloadId, platform) {
+async function trackBrowserDownload(downloadId, platform, ruleId) {
   const map = await loadActive();
-  map.set(String(downloadId), platform);
+  map.set(String(downloadId), { platform, ruleId });
   await saveActive(map);
   await scheduleCleanupAlarm();
 }
 
 async function cleanupBrowserState(force = false) {
   const map = await loadActive();
-  for (const [id, platform] of [...map.entries()]) {
+  const removeRuleIds = [];
+  for (const [id, entry] of [...map.entries()]) {
+    const ruleId = entry && typeof entry === 'object' ? entry.ruleId : null;
+    let completed = false;
     try {
       const [download] = await chrome.downloads.search({ id: Number(id) });
-      if (!download || download.state === 'complete' || download.state === 'interrupted' || force) {
-        map.delete(id);
-      }
+      completed = !download || download.state === 'complete' || download.state === 'interrupted' || force;
     } catch {
+      completed = true;
+    }
+    if (completed) {
       map.delete(id);
+      if (ruleId) removeRuleIds.push(ruleId);
     }
   }
   await saveActive(map);
-  for (const platform of ['baidu', 'quark', 'uc', 'xunlei']) {
-    if (![...map.values()].includes(platform)) await removeDownloadRule(platform);
-  }
+  for (const ruleId of removeRuleIds) await removeDownloadRuleById(ruleId);
   try {
     if (!map.size) await chrome.alarms.clear(CLEANUP_ALARM);
   } catch {
     // Ignore.
   }
   return map;
+}
+
+async function loadPendingCleanups() {
+  try {
+    const stored = await chrome.storage.local.get(PENDING_CLEANUP_KEY);
+    return Array.isArray(stored[PENDING_CLEANUP_KEY]) ? stored[PENDING_CLEANUP_KEY] : [];
+  } catch {
+    return [];
+  }
+}
+
+async function savePendingCleanups(entries) {
+  try {
+    await chrome.storage.local.set({ [PENDING_CLEANUP_KEY]: entries });
+  } catch {
+    // Cleanup bookkeeping is best-effort; never break the download flow.
+  }
+}
+
+async function schedulePendingCleanupAlarm(hasEntries) {
+  if (!hasEntries) return;
+  try {
+    // One-shot alarm. If more entries remain after a run, processing schedules
+    // the next one; avoiding a periodic alarm also avoids racing a stale
+    // "queue is empty" cleanup against a newly queued entry.
+    const existing = await chrome.alarms.get(PENDING_CLEANUP_ALARM);
+    if (!existing) await chrome.alarms.create(PENDING_CLEANUP_ALARM, { delayInMinutes: 1 });
+  } catch {
+    // Ignore alarm failures.
+  }
+}
+
+function cleanupAuthFor(platform, context) {
+  if (platform !== 'xunlei') return null;
+  const x = context?.xunlei;
+  if (!x) return null;
+  return {
+    xunlei: {
+      clientId: x.clientId,
+      deviceId: x.deviceId,
+      credentials: x.credentials,
+    },
+  };
+}
+
+async function queueCleanup(platform, cleanup, waitFor, context) {
+  if (!cleanup) return;
+  const entry = {
+    id: crypto.randomUUID(),
+    platform,
+    cleanup,
+    waitFor: waitFor || null,
+    auth: cleanupAuthFor(platform, context),
+    createdAt: Date.now(),
+    attempts: 0,
+  };
+  const entries = await loadPendingCleanups();
+  entries.push(entry);
+  await savePendingCleanups(entries);
+  await schedulePendingCleanupAlarm(true);
+}
+
+async function queueCleanupSafely(platform, cleanup, waitFor, context) {
+  try {
+    await queueCleanup(platform, cleanup, waitFor, context);
+  } catch {
+    // Losing a cleanup entry must not turn a successful download into an error.
+  }
+}
+
+async function cleanupWaitSatisfied(entry) {
+  const age = Date.now() - (entry.createdAt || 0);
+  if (age > CLEANUP_MAX_AGE_MS) return true;
+  if (!entry.waitFor) return true;
+  if (entry.waitFor.type === 'browser') {
+    try {
+      const [download] = await chrome.downloads.search({ id: Number(entry.waitFor.downloadId) });
+      if (download?.state === 'complete') return true;
+    } catch {
+      // Fall through to the grace-period check.
+    }
+    return age > CLEANUP_FAILURE_GRACE_MS;
+  }
+  if (entry.waitFor.type === 'helper') {
+    let data;
+    try {
+      data = await helperRequest('/status');
+    } catch {
+      // The helper is offline or the token changed; keep the file for now.
+      return false;
+    }
+    const task = (data.tasks || []).find((item) => item.id === entry.waitFor.taskId);
+    if (task?.state === 'done') return true;
+    if (task && (task.state === 'queued' || task.state === 'downloading')) return false;
+    return age > CLEANUP_FAILURE_GRACE_MS;
+  }
+  return true;
+}
+
+let cleanupProcessing = null;
+
+function processPendingCleanups() {
+  if (cleanupProcessing) return cleanupProcessing;
+  cleanupProcessing = (async () => {
+    const entries = await loadPendingCleanups();
+    if (!entries.length) {
+      await schedulePendingCleanupAlarm(false);
+      return;
+    }
+    const settings = await getSettings();
+    const remaining = [];
+    for (const entry of entries) {
+      const due = await cleanupWaitSatisfied(entry).catch(() => false);
+      if (!due) {
+        remaining.push(entry);
+        continue;
+      }
+      const site = siteModules[entry.platform];
+      if (!site || typeof site.cleanupDownload !== 'function') continue;
+      try {
+        await withSiteApiUa(entry.platform, () => site.cleanupDownload({
+          cleanup: entry.cleanup,
+          context: entry.auth || {},
+          settings,
+        }));
+      } catch (err) {
+        entry.attempts = (entry.attempts || 0) + 1;
+        if (entry.attempts >= CLEANUP_MAX_ATTEMPTS) {
+          reportDiagnostic({
+            kind: 'cleanup-failed',
+            platform: entry.platform,
+            error: String(err?.message || err).slice(0, 400),
+            attempts: entry.attempts,
+          }).catch(() => {});
+          continue;
+        }
+        remaining.push(entry);
+      }
+    }
+    const processedIds = new Set(entries.map((entry) => entry.id));
+    const latest = await loadPendingCleanups();
+    const newlyAdded = latest.filter((entry) => !processedIds.has(entry.id));
+    const next = [...newlyAdded, ...remaining];
+    await savePendingCleanups(next);
+    await schedulePendingCleanupAlarm(next.length > 0);
+  })().finally(() => {
+    cleanupProcessing = null;
+  });
+  return cleanupProcessing;
 }
 
 chrome.downloads.onChanged.addListener((delta) => {
@@ -132,9 +295,10 @@ chrome.downloads.onChanged.addListener((delta) => {
       try {
         const [download] = await chrome.downloads.search({ id: delta.id });
         const map = await loadActive();
+        const entry = map.get(String(delta.id));
         await reportDiagnostic({
           kind: 'browser-download-error',
-          platform: map.get(String(delta.id)) || '',
+          platform: entry && typeof entry === 'object' ? (entry.platform || '') : (entry || ''),
           filename: download?.filename || '',
           error: download?.error || '',
           downloadId: delta.id,
@@ -145,21 +309,28 @@ chrome.downloads.onChanged.addListener((delta) => {
     })();
   }
   if (delta.state.current !== 'complete' && delta.state.current !== 'interrupted') return;
-  cleanupBrowserState().catch(() => {});
+  cleanupBrowserState()
+    .then(() => processPendingCleanups())
+    .catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== CLEANUP_ALARM) return;
-  cleanupBrowserState().catch(() => {});
+  if (alarm.name === CLEANUP_ALARM) cleanupBrowserState().catch(() => {});
+  if (alarm.name === PENDING_CLEANUP_ALARM) processPendingCleanups().catch(() => {});
 });
 
 chrome.runtime.onStartup?.addListener(() => {
-  cleanupBrowserState().catch(() => {});
+  removeLegacyDownloadRules().catch(() => {});
+  cleanupBrowserState().then(() => processPendingCleanups()).catch(() => {});
 });
 
 chrome.runtime.onInstalled?.addListener(() => {
-  cleanupBrowserState().catch(() => {});
+  removeLegacyDownloadRules().catch(() => {});
+  cleanupBrowserState().then(() => processPendingCleanups()).catch(() => {});
 });
+
+removeLegacyDownloadRules().catch(() => {});
+processPendingCleanups().catch(() => {});
 
 async function helperPing() {
   try {
@@ -277,6 +448,7 @@ async function handleDownload(message) {
     settings,
   }));
   console.info('[netdisk-bridge] prepared', platform, prepared.filename || '', prepared.size || 0, 'bytes');
+  const cleanupContext = message.context || {};
   // Give webRequest's onHeadersReceived listener a moment to capture Set-Cookie values.
   await sleep(80);
   const headers = { ...(prepared.headers || {}) };
@@ -297,7 +469,11 @@ async function handleDownload(message) {
   }
   if (mode === 'helper') {
     const ping = await helperPing();
-    if (!ping.online) throw new BridgeError('本地加速助手未运行；请先运行安装目录里的启动脚本，或改用浏览器下载');
+    if (!ping.online) {
+      await queueCleanupSafely(platform, prepared.cleanup, null, cleanupContext);
+      await processPendingCleanups().catch(() => {});
+      throw new BridgeError('本地加速助手未运行；请先运行安装目录里的启动脚本，或改用浏览器下载');
+    }
     const started = await helperRequest('/download', {
       method: 'POST',
       body: {
@@ -307,6 +483,7 @@ async function handleDownload(message) {
         connections: settings.connections,
       },
     });
+    await queueCleanupSafely(platform, prepared.cleanup, { type: 'helper', taskId: started.id }, cleanupContext);
     console.info('[netdisk-bridge] helper started', platform, started.id);
     reportDiagnostic({
       kind: 'download-started',
@@ -325,10 +502,15 @@ async function handleDownload(message) {
       note: prepared.note || '',
     };
   }
-  if (mode !== 'browser') throw new BridgeError('未知的下载方式');
-  await ensureDownloadRule(platform, prepared.url, headers);
+  if (mode !== 'browser') {
+    await queueCleanupSafely(platform, prepared.cleanup, null, cleanupContext);
+    await processPendingCleanups().catch(() => {});
+    throw new BridgeError('未知的下载方式');
+  }
+  let ruleId = null;
   let downloadId;
   try {
+    ruleId = await ensureDownloadRule(platform, prepared.url, headers);
     downloadId = await chrome.downloads.download({
       url: prepared.url,
       filename,
@@ -336,10 +518,13 @@ async function handleDownload(message) {
       saveAs: false,
     });
   } catch (err) {
-    await cleanupBrowserState();
+    if (ruleId) await removeDownloadRuleById(ruleId);
+    await queueCleanupSafely(platform, prepared.cleanup, null, cleanupContext);
+    await processPendingCleanups().catch(() => {});
     throw new BridgeError(`浏览器下载启动失败：${err?.message || err}`);
   }
-  await trackBrowserDownload(downloadId, platform);
+  await trackBrowserDownload(downloadId, platform, ruleId);
+  await queueCleanupSafely(platform, prepared.cleanup, { type: 'browser', downloadId }, cleanupContext);
   reportDiagnostic({
     kind: 'download-started',
     platform,
@@ -400,7 +585,7 @@ async function handleMessage(message) {
     }
     case 'openSite': {
       if (!siteModules[message.platform]) throw new BridgeError('不支持的网盘');
-      await chrome.tabs.create({ url: message.url || 'https://pan.baidu.com/' });
+      await chrome.tabs.create({ url: message.url || SITE_HOME[message.platform] || 'https://pan.baidu.com/' });
       return { ok: true };
     }
     default:

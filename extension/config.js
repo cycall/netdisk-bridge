@@ -1,5 +1,5 @@
 export const HELPER_URL = 'http://127.0.0.1:17568';
-export const HELPER_TOKEN = '86ecec953da146989d2b4403c909d0f6';
+export const HELPER_TOKEN = '__NDB_HELPER_TOKEN__';
 
 export const DEFAULT_SETTINGS = {
   connections: 32,

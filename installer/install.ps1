@@ -42,16 +42,29 @@ foreach ($doc in 'README.txt', 'README.md', 'LICENSE') {
   }
 }
 
-$nodePath = Join-Path $appDir 'node.exe'
-$helperPath = Join-Path $appDir 'helper.mjs'
+# Generate one random helper token for this machine and patch only the installed
+# extension copy. The repository/package contains a placeholder, not a secret.
+$tokenBytes = New-Object byte[] 32
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($tokenBytes)
+$rng.Dispose()
+$helperToken = -join ($tokenBytes | ForEach-Object { $_.ToString('x2') })
+$tokenPath = Join-Path $appDir 'token.txt'
+[IO.File]::WriteAllText($tokenPath, $helperToken, (New-Object System.Text.UTF8Encoding($false)))
+$extConfigPath = Join-Path $extDest 'config.js'
+if (-not (Test-Path $extConfigPath)) { throw '扩展目录缺少 config.js' }
+$configText = [IO.File]::ReadAllText($extConfigPath, [Text.Encoding]::UTF8)
+$configText = [regex]::Replace($configText, "HELPER_TOKEN\s*=\s*'[^']*'", ("HELPER_TOKEN = '" + $helperToken + "'"))
+[IO.File]::WriteAllText($extConfigPath, $configText, (New-Object System.Text.UTF8Encoding($false)))
+
 $vbsTemplate = @'
 Set sh = CreateObject("WScript.Shell")
-sh.CurrentDirectory = "__APP__"
-sh.Run Chr(34) & "__NODE__" & Chr(34) & " " & Chr(34) & "__HELPER__" & Chr(34), 0, False
+base = sh.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\NetdiskBridge"
+sh.CurrentDirectory = base
+sh.Run Chr(34) & base & "\node.exe" & Chr(34) & " " & Chr(34) & base & "\helper.mjs" & Chr(34), 0, False
 '@
-$vbs = $vbsTemplate.Replace('__APP__', $appDir).Replace('__NODE__', $nodePath).Replace('__HELPER__', $helperPath)
 $vbsPath = Join-Path $appDir 'start-helper.vbs'
-Set-Content -Path $vbsPath -Value $vbs -Encoding ASCII
+Set-Content -Path $vbsPath -Value $vbsTemplate -Encoding ASCII
 
 $startup = [Environment]::GetFolderPath('Startup')
 if ($startup) {
@@ -73,29 +86,38 @@ for ($i = 0; $i -lt 20; $i++) {
   } catch { }
 }
 
-$chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-if (Test-Path $chrome) {
-  try {
-    $ws = New-Object -ComObject WScript.Shell
-    $desktop = [Environment]::GetFolderPath('Desktop')
-    $sc = $ws.CreateShortcut((Join-Path $desktop '网盘直下 - 打开 Chrome 扩展页.lnk'))
+$chromeCandidates = @()
+if ($env:ProgramFiles) { $chromeCandidates += (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe') }
+$x86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+if ($x86) { $chromeCandidates += (Join-Path $x86 'Google\Chrome\Application\chrome.exe') }
+if ($env:LOCALAPPDATA) { $chromeCandidates += (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe') }
+$chrome = $chromeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+try {
+  $ws = New-Object -ComObject WScript.Shell
+  $desktop = [Environment]::GetFolderPath('Desktop')
+  $oldChromeShortcut = Join-Path $desktop '网盘直下 - 打开 Chrome 扩展页.lnk'
+  if (Test-Path $oldChromeShortcut) { Remove-Item $oldChromeShortcut -Force -ErrorAction SilentlyContinue }
+  if ($chrome) {
+    $sc = $ws.CreateShortcut((Join-Path $desktop '网盘直下 - 打开 Chrome.lnk'))
     $sc.TargetPath = $chrome
-    $sc.Arguments = 'chrome://extensions/'
-    $sc.Description = '打开 Chrome 扩展管理页，加载网盘直下扩展'
+    $sc.Arguments = ''
+    $sc.Description = '打开 Chrome；刷新扩展请点扩展图标里的“打开扩展管理页”'
     $sc.Save()
-    $sc2 = $ws.CreateShortcut((Join-Path $desktop '网盘直下 - 扩展文件夹.lnk'))
-    $sc2.TargetPath = 'explorer.exe'
-    $sc2.Arguments = '"' + $extDest + '"'
-    $sc2.Description = '打开网盘直下扩展文件夹'
-    $sc2.Save()
-  } catch { }
-}
+  }
+  $sc2 = $ws.CreateShortcut((Join-Path $desktop '网盘直下 - 扩展文件夹.lnk'))
+  $sc2.TargetPath = 'explorer.exe'
+  $sc2.Arguments = '"' + $extDest + '"'
+  $sc2.Description = '打开网盘直下扩展文件夹'
+  $sc2.Save()
+} catch { }
 
 Write-Host ''
 Write-Host '============================================================'
 Write-Host ' 本地加速助手：' $(if ($online) { '已启动' } else { '启动失败，请运行安装目录下的 start-helper.vbs' })
 Write-Host ' 扩展文件夹：' $extDest
-Write-Host ' 下一步：打开 Chrome 扩展页 -> 打开右上角“开发者模式”'
+Write-Host ' 下一步：打开 Chrome，在地址栏输入 chrome://extensions 后回车'
+Write-Host '          -> 打开右上角“开发者模式”'
 Write-Host '          -> 点“加载已解压的扩展程序” -> 选择上面的文件夹'
+Write-Host ' 如果已经加载过扩展：点扩展图标的弹窗 -> 打开扩展管理页 -> 刷新'
 Write-Host ' 加载后，在百度/夸克/迅雷/UC 分享页右下角会出现“网盘直下”'
 Write-Host '============================================================'

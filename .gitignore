@@ -6,6 +6,7 @@ dist/
 *.pem
 extension-key.pem
 helper/token.txt
+token.txt
 helper/node.exe
 helper/NetdiskBridgeHelper.exe
 helper/Program.cs

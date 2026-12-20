@@ -203,7 +203,7 @@
         if (/^\/share\/init/.test(u.pathname)) return u.searchParams.get('surl') || '';
         if (/^\/share\/link/.test(u.pathname)) return `${u.searchParams.get('shareid') || ''}:${u.searchParams.get('uk') || ''}`;
       } else {
-        const m = /^\/s\/([^/?#]+)/.exec(u.pathname);
+        const m = /^\/(?:s|share)\/([^/?#]+)/.exec(u.pathname);
         if (m) return m[1];
       }
     } catch {
@@ -361,7 +361,7 @@
         if (/^\/share\/init/.test(u.pathname)) return `baidu:${u.searchParams.get('surl') || ''}`;
         if (/^\/share\/link/.test(u.pathname)) return `baidu:${u.searchParams.get('shareid') || ''}:${u.searchParams.get('uk') || ''}`;
       } else {
-        const m = /^\/s\/([^/?#]+)/.exec(u.pathname);
+        const m = /^\/(?:s|share)\/([^/?#]+)/.exec(u.pathname);
         if (m) return `${platform}:${m[1]}`;
       }
     } catch {
@@ -695,7 +695,20 @@
     });
     state.busyFile = null;
     if (!res.ok) {
-      setNotice('error', res.error || '下载失败');
+      if (res.needPasscode || res.needLogin) {
+        state.error = res.error || (res.needPasscode ? '需要提取码' : '需要登录');
+        state.needPasscode = Boolean(res.needPasscode);
+        state.needLogin = Boolean(res.needLogin);
+        renderAll();
+        if (state.needPasscode) {
+          setTimeout(() => {
+            const input = panel.querySelector('#ndb-passcode-input');
+            if (input) input.focus();
+          }, 0);
+        }
+      } else {
+        setNotice('error', res.error || '下载失败');
+      }
       return;
     }
     if (res.mode === 'helper') {
@@ -932,8 +945,16 @@
       resetForPage(site);
       if (state.open) closePanel();
       fab.style.display = 'flex';
-    } else if (fab.style.display === 'none' && !state.open) {
-      fab.style.display = 'flex';
+    } else {
+      const loadedIdentity = shareIdentity(site.platform, state.loadUrl);
+      const currentIdentity = shareIdentity(site.platform, location.href);
+      if (loadedIdentity && currentIdentity && loadedIdentity !== currentIdentity) {
+        resetForPage(site);
+        if (state.open) closePanel();
+        fab.style.display = 'flex';
+        return;
+      }
+      if (fab.style.display === 'none' && !state.open) fab.style.display = 'flex';
     }
   }, 1200);
 })();
