@@ -5,7 +5,7 @@
 版本变更记录见 [CHANGELOG.md](https://github.com/cycall/netdisk-bridge/blob/main/CHANGELOG.md)。
 
 一个 Chrome MV3 扩展 + Windows 本地加速助手，用来把
-**百度网盘 / 夸克网盘 / 迅雷云盘 / UC 网盘** 的分享文件直接交给
+**百度网盘 / 夸克网盘 / 迅雷云盘 / UC 网盘 / 天翼云盘 / 移动云盘** 的分享文件直接交给
 Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘客户端。
 
 > **风险提示**：这是一个非官方工具，调用的是各网盘网页端自己的接口。
@@ -32,7 +32,7 @@ Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘�
 1. 打开 [Releases](https://github.com/cycall/netdisk-bridge/releases/latest)，下载
    `NetdiskBridge.zip` 并解压。
 2. 运行解压目录里的 `install.cmd`。
-   安装器会把扩展、本地助手和 `LICENSE` 复制到 `%LOCALAPPDATA%\NetdiskBridge`，
+   安装器会把扩展、本地助手、文档和 `LICENSE` 复制到 `%LOCALAPPDATA%\NetdiskBridge`，
    生成本机随机助手 token，启动助手并设置登录自启，同时在桌面创建
    「打开 Chrome」「扩展文件夹」等快捷方式。
 3. 在 Chrome 打开 `chrome://extensions/`，打开「开发者模式」，
@@ -55,6 +55,8 @@ Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘�
 - **UC**：单张图片支持游客直链；普通文件需要在页面登录 UC 账号。
 - **迅雷**：普通文件需要先登录，然后自动临时转存到你的网盘、取直链，下载完成后清理；
   如果提示需要登录，先在当前网页登录再点面板里的刷新。
+- **天翼云盘**：分享列表可以直接读取；下载直链需要先登录天翼云盘网页。部分分享的文件夹会递归展开。
+- **移动云盘**：分享列表可以直接读取；下载直链需要先登录移动云盘网页。多级文件夹会递归展开。
 - 文件很多时可以在面板顶部搜索框里输入文件名或文件夹路径，实时筛选；文件夹内容可在页面中进入文件夹后用「读取当前页」。
 
 ## 原理：它是怎么拿到下载地址的
@@ -83,6 +85,12 @@ Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘�
      读取分享目录和 `/share/file_info`；普通文件没有游客直链时，
      调用 `/share/restore` 临时恢复到自己的网盘，轮询 `/tasks/{id}`，
      再用 `/files/{id}` 取下载地址，下载完成后再清理。
+   - **天翼云盘**：`getShareInfoByCodeV2.action` 读取分享信息和提取码状态，
+     用 `listShareDir.action` 递归展开文件夹；下载时通过 `ssoH5.action` 取得登录态
+     对应的 AccessToken，再用 MD5 签名调用 `getFileDownloadUrl.action` 取直链。
+   - **移动云盘**：`getOutLinkInfoV6` 递归读取分享目录（`pCaID=root` 起始），
+     下载时读取浏览器里的移动云盘登录 Cookie，按服务端要求计算 `mcloud-sign`，
+     调用 `dlFromOutLinkV3` 取直链。分享列表本身不要求登录，取直链需要登录。
    - 迅雷的请求需要复刻网页端的客户端版本、设备 ID 和 MD5 签名；
      百度下载接口要求 `bdstoken`、`sekey`、`sign`、`timestamp`、`logid` 等参数。
      这些参数都是网页端在页面加载时自己生成的。
@@ -197,7 +205,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1 -NodeExe "C:\Progra
 
 脚本会生成：
 
-- `dist\NetdiskBridge\`：可直接运行的安装目录（含 `LICENSE`、`README.md`）
+- `dist\NetdiskBridge\`：可直接运行的安装目录（含 `LICENSE`、`README.md`、`CHANGELOG.md`）
 - `dist\NetdiskBridge.zip`：与 Release 附件对应的安装包
 
 开发调试时也可以：
@@ -218,7 +226,7 @@ node helper\helper.mjs
 
 - `extension/`：Chrome MV3 扩展
   - `content/`：分享页面板、页面上下文桥、百度授权页自动点击
-  - `lib/sites/`：百度 / 夸克 / 迅雷 / UC 的取链接口
+  - `lib/sites/`：百度 / 夸克 / 迅雷 / UC / 天翼 / 移动的取链接口
   - `lib/`：Cookie 捕获、DNR 请求头改写、百度 OAuth、工具函数
   - `background.js`：Service Worker
 - `helper/helper.mjs`：Windows 本地 Node 加速助手
@@ -238,6 +246,9 @@ node helper\helper.mjs
 - 本机随机 token + Origin/CORS 校验；安装器生成的扩展能正常连接本机助手。
 - 本地助手同时下载两个同名文件时自动分配不同文件名，两个文件都通过哈希校验。
 - Quark 公开分享 1020 个文件的面板搜索：按文件名筛选、清除后恢复全部文件，过滤后下载索引正确。
+- 天翼云盘公开分享：通过 `getShareInfoByCodeV2 + listShareDir` 列出 3 个文件；未登录时取直链正确返回需要登录。
+- 移动云盘公开分享：递归列出 178 个文件（多级文件夹）；未登录时取直链正确返回需要登录。
+- 天翼/移动分享页浏览器 E2E：页面注入、搜索框、天翼提取码流程、移动多级目录列表通过（公开分享，未登录）。
 - 安装器、开机自启、桌面快捷方式。
 
 ## 已知限制
@@ -246,6 +257,9 @@ node helper\helper.mjs
   代码路径和未登录提示已验证。不同账号、地区或网盘策略可能返回不同结果。
 - 百度“专用临时目录 + 下载完成后清理”、夸克/迅雷延迟清理队列已经实现，
   但还没有在真实账号上完成整套自动转存/清理回归；请先用小文件验证。
+- 天翼云盘/移动云盘的分享列表已用公开链接验证，但**登录后取直链**的路径还没有在真实账号上验证；
+  请先登录对应网页，再从小文件开始试。天翼使用 SSO AccessToken + MD5 签名，
+  移动使用登录 Cookie + `mcloud-sign`；若服务端调整签名/请求头，需要相应更新站点模块。
 - 百度 OAuth 使用公开项目里的客户端 ID；长期使用建议换成自己在百度开放平台申请的应用。
 - 迅雷客户端版本、签名算法和部分接口随时可能变化，失效时需要更新 `extension/lib/sites/xunlei.js`。
 - 浏览器下载和高速下载是独立入口；高速下载的文件不会出现在 Chrome 下载记录里。
@@ -257,6 +271,19 @@ node helper\helper.mjs
 测试脚本位于 `tests/`，大多需要本机 Chrome/Edge、Node 和 `-remote-debugging-port`。
 它们会使用公开分享链接和临时浏览器配置，不会使用本机真实网盘账号的 Cookie。
 部分公开链接可能随时间失效，需要替换成新的测试链接。
+
+新平台分享解析可以用纯 Node 测试：
+
+```powershell
+node tests\test-new-platforms.mjs
+```
+
+页面注入和面板解析可以使用浏览器 E2E：
+
+```powershell
+$env:EXT_DIR = "$env:LOCALAPPDATA\NetdiskBridge\extension"
+node tests\extension-new-sites-test.mjs
+```
 
 使用随机 token 后，扩展 E2E 测试需要加载已安装的扩展目录而不是仓库源码目录：
 

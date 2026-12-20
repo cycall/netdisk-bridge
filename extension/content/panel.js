@@ -119,12 +119,16 @@
     quark: 'https://pan.quark.cn/',
     uc: 'https://drive.uc.cn/',
     xunlei: 'https://pan.xunlei.com/',
+    tianyi: 'https://cloud.189.cn/',
+    mobile: 'https://yun.139.com/',
   };
   const SITE_LABEL = {
     baidu: '百度网盘',
     quark: '夸克网盘',
     uc: 'UC网盘',
     xunlei: '迅雷云盘',
+    tianyi: '天翼云盘',
+    mobile: '移动云盘',
   };
 
   const host = document.createElement('div');
@@ -203,15 +207,54 @@
       if (/(^|\.)xunlei\.com$/.test(hostname) && /^\/s\//.test(pathname)) {
         return { platform: 'xunlei', label: SITE_LABEL.xunlei };
       }
+      if (/(^|\.)189\.cn$/.test(hostname) && (/^\/t\//.test(pathname) || /^\/s\//.test(pathname) || /^\/web\/share/.test(pathname))) {
+        return { platform: 'tianyi', label: SITE_LABEL.tianyi };
+      }
+      if (/(^|\.)(yun|caiyun)\.139\.com$/.test(hostname) && (/^\/shareweb/.test(pathname) || /^\/link/.test(pathname) || /^\/sharewap/.test(pathname))) {
+        return { platform: 'mobile', label: SITE_LABEL.mobile };
+      }
     } catch {
       // Ignore.
     }
     return null;
   }
 
+  function tianyiCodeFromHref(href) {
+    try {
+      const u = new URL(href);
+      if (!/(^|\.)189\.cn$/i.test(u.hostname)) return '';
+      const pathMatch = /^\/t\/([A-Za-z0-9_-]+)/.exec(u.pathname) || /^\/s\/([A-Za-z0-9_-]+)/.exec(u.pathname);
+      if (pathMatch) return pathMatch[1];
+      if (/^\/web\/share/.test(u.pathname)) return u.searchParams.get('code') || '';
+    } catch {
+      // Ignore.
+    }
+    return '';
+  }
+
+  function mobileIdFromHref(href) {
+    try {
+      const u = new URL(href);
+      if (!/(^|\.)(yun|caiyun)\.139\.com$/i.test(u.hostname)) return '';
+      const hash = u.hash || '';
+      const hashQuery = hash.indexOf('?');
+      const hashPath = hashQuery >= 0 ? hash.slice(0, hashQuery) : hash;
+      const match = /\/w\/i\/([A-Za-z0-9]+)/.exec(hashPath)
+        || /\/m\/i\/([A-Za-z0-9]+)/.exec(hashPath)
+        || /\/i\/([A-Za-z0-9]+)/.exec(hashPath);
+      if (match) return match[1];
+      return u.searchParams.get('linkId') || '';
+    } catch {
+      // Ignore.
+    }
+    return '';
+  }
+
   function shareIdentity(platform, href) {
     try {
       const u = new URL(href);
+      if (platform === 'tianyi') return tianyiCodeFromHref(href);
+      if (platform === 'mobile') return mobileIdFromHref(href);
       if (platform === 'baidu') {
         if (/^\/s\//.test(u.pathname)) return u.pathname;
         if (/^\/share\/init/.test(u.pathname)) return u.searchParams.get('surl') || '';
@@ -228,6 +271,10 @@
 
   function readPasscodeFromUrl() {
     const params = new URLSearchParams(location.search);
+    // Tianyi's /web/share page uses "code" for the share code, not the access code.
+    if (/(^|\.)189\.cn$/i.test(location.hostname) && /^\/web\/share/.test(location.pathname)) {
+      return params.get('pwd') || params.get('passcode') || '';
+    }
     return params.get('pwd') || params.get('passcode') || params.get('code') || '';
   }
 
@@ -368,6 +415,14 @@
   function currentShareKey(platform) {
     try {
       const u = new URL(location.href);
+      if (platform === 'tianyi') {
+        const code = tianyiCodeFromHref(location.href);
+        return code ? `tianyi:${code}` : '';
+      }
+      if (platform === 'mobile') {
+        const id = mobileIdFromHref(location.href);
+        return id ? `mobile:${id}` : '';
+      }
       if (platform === 'baidu') {
         if (/^\/s\//.test(u.pathname)) {
           const id = u.pathname.split('/').filter(Boolean).pop() || '';
@@ -631,6 +686,12 @@
     }
     if (state.platform === 'quark' || state.platform === 'baidu') {
       html += '<div class="ndb-hint">部分文件会自动临时转存到你的网盘并在取链后清理。</div>';
+    }
+    if (state.platform === 'tianyi') {
+      html += '<div class="ndb-hint">天翼云盘分享列表可直接读取；下载直链需要先登录天翼云盘。</div>';
+    }
+    if (state.platform === 'mobile') {
+      html += '<div class="ndb-hint">移动云盘分享列表可直接读取；下载直链需要先登录移动云盘。</div>';
     }
     if (!state.files.length) {
       html += `<div class="ndb-empty">${state.hasFolders ? '这个分享的根目录里只有文件夹。请先在页面中打开文件夹，再点下面的「读取当前页」。' : '这个分享里没有可直接下载的文件。'}</div>`;

@@ -8,6 +8,8 @@ const API_HOSTS = {
   uc: ['pc-api.uc.cn', 'drive.uc.cn'],
   xunlei: ['api-pan.xunlei.com', 'xluser-ssl.xunlei.com'],
   baidu: ['pan.baidu.com'],
+  tianyi: ['api.cloud.189.cn', 'cloud.189.cn', 'h5.cloud.189.cn'],
+  mobile: ['share-kd-njs.yun.139.com', 'yun.139.com', 'personal-kd-njs.yun.139.com'],
 };
 
 let installed = false;

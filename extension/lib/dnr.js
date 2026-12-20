@@ -70,6 +70,8 @@ export async function ensureDownloadRule(platform, url, headers) {
   if (platform === 'quark') domains.push('quark.cn', 'aliyuncs.com');
   if (platform === 'uc') domains.push('uc.cn', 'aliyuncs.com');
   if (platform === 'xunlei') domains.push('xunlei.com', 'aliyuncs.com', '88cdn.com');
+  if (platform === 'tianyi') domains.push('189.cn', 'ctyun.cn');
+  if (platform === 'mobile') domains.push('139.com', 'cmecloud.cn');
   const selected = {};
   for (const key of ['User-Agent', 'Sec-Ch-Ua', 'Referer', 'Cookie']) {
     if (headers?.[key]) selected[key] = headers[key];

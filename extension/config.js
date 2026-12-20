@@ -23,4 +23,6 @@ export const SITES = {
   quark: { label: '夸克网盘', home: 'https://pan.quark.cn/' },
   uc: { label: 'UC网盘', home: 'https://drive.uc.cn/' },
   xunlei: { label: '迅雷云盘', home: 'https://pan.xunlei.com/' },
+  tianyi: { label: '天翼云盘', home: 'https://cloud.189.cn/' },
+  mobile: { label: '移动云盘', home: 'https://yun.139.com/' },
 };

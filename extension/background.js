@@ -19,6 +19,8 @@ const SITE_HOME = {
   quark: 'https://pan.quark.cn/',
   uc: 'https://drive.uc.cn/',
   xunlei: 'https://pan.xunlei.com/',
+  tianyi: 'https://cloud.189.cn/',
+  mobile: 'https://yun.139.com/',
 };
 
 async function getSettings() {
@@ -366,8 +368,8 @@ async function helperRequest(path, { method = 'GET', body } = {}) {
 
 async function cookieHeaderForDownload(platform, url) {
   let header = '';
-  if (platform === 'quark' || platform === 'uc') {
-    const domain = platform === 'quark' ? 'quark.cn' : 'uc.cn';
+  if (platform === 'quark' || platform === 'uc' || platform === 'tianyi' || platform === 'mobile') {
+    const domain = { quark: 'quark.cn', uc: 'uc.cn', tianyi: '189.cn', mobile: '139.com' }[platform];
     const byName = new Map();
     for (const part of [(await cookieHeaderForDomain(domain)), (await cookieHeaderForUrl(url))]) {
       for (const pair of String(part || '').split(';')) {
