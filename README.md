@@ -2,6 +2,8 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
+版本变更记录见 [CHANGELOG.md](https://github.com/cycall/netdisk-bridge/blob/main/CHANGELOG.md)。
+
 一个 Chrome MV3 扩展 + Windows 本地加速助手，用来把
 **百度网盘 / 夸克网盘 / 迅雷云盘 / UC 网盘** 的分享文件直接交给
 Chrome 原生下载器或本地多线程下载器，不需要安装官方网盘客户端。
